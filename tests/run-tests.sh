@@ -34,6 +34,9 @@ write_fake_cli() {
 set -euo pipefail
 
 echo "$*" >> "${FAKE_CLI_LOG:?}"
+if [ -n "${FAKE_INTEGRATION_LOG:-}" ]; then
+  printf '%s %s\n' "$1" "${STACKRADAR_INTEGRATION-<unset>}" >> "$FAKE_INTEGRATION_LOG"
+fi
 
 case "$1" in
   version)
@@ -838,6 +841,58 @@ test_run_dry_run_calls_cli_upload_dry_run_without_token() {
   ok "dry-run delegates to CLI upload --dry-run without token"
 }
 
+test_run_passes_integration_with_action_ref() {
+  reset_tmp
+  write_fake_cli
+  FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    FAKE_INTEGRATION_LOG="$TMP_ROOT/integration.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    STACKRADAR_ACTION_REF="v1" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_PATH="$TMP_ROOT/work" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="static-token" \
+    INPUT_EXCLUDE="" \
+    run_with_outputs "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout"
+
+  test "$(cat "$TMP_ROOT/integration.log")" = $'bundle stackradar-action@v1\nupload stackradar-action@v1' || {
+    cat "$TMP_ROOT/integration.log" >&2
+    fail "STACKRADAR_INTEGRATION did not carry the action ref"
+  }
+  if grep -Fq -- "--integration" "$TMP_ROOT/cli.log"; then
+    fail "integration should not be passed as a CLI argument"
+  fi
+  ok "bundle and upload receive STACKRADAR_INTEGRATION with the action ref"
+}
+
+test_run_passes_integration_without_action_ref() {
+  reset_tmp
+  write_fake_cli
+  FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    FAKE_INTEGRATION_LOG="$TMP_ROOT/integration.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    STACKRADAR_ACTION_REF="" \
+    STACKRADAR_INTEGRATION="caller-value" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_PATH="$TMP_ROOT/work" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="true" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    INPUT_EXCLUDE="" \
+    run_with_outputs "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout"
+
+  test "$(cat "$TMP_ROOT/integration.log")" = $'bundle stackradar-action\nupload stackradar-action' || {
+    cat "$TMP_ROOT/integration.log" >&2
+    fail "STACKRADAR_INTEGRATION was not the bare action name without a ref"
+  }
+  ok "bundle and upload receive STACKRADAR_INTEGRATION without an action ref"
+}
+
 test_fail_on_error_false_suppresses_upload_failure() {
   reset_tmp
   write_fake_cli
@@ -1054,6 +1109,8 @@ test_pull_request_run_attaches_exact_head_context
 test_real_cli_preserves_scoped_repository_contract
 test_real_cli_bundles_deletion_only_pull_request
 test_run_dry_run_calls_cli_upload_dry_run_without_token
+test_run_passes_integration_with_action_ref
+test_run_passes_integration_without_action_ref
 test_fail_on_error_false_suppresses_upload_failure
 test_fail_on_error_false_suppresses_bundle_failure
 test_fail_on_error_false_suppresses_pull_request_context_failure

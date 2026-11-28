@@ -21,9 +21,13 @@ github_sha="${GITHUB_SHA:-}"
 repository_root="${STACKRADAR_REPOSITORY_ROOT:-}"
 git_dir="${STACKRADAR_GIT_DIR:-}"
 scan_scope="${STACKRADAR_SCAN_SCOPE:-.}"
+action_ref="${STACKRADAR_ACTION_REF:-}"
 
 unset INPUT_TOKEN
 unset STACKRADAR_OIDC_TOKEN
+
+# The ref is empty for local actions such as `uses: ./`.
+export STACKRADAR_INTEGRATION="stackradar-action${action_ref:+@$action_ref}"
 
 require_value "STACKRADAR_CLI_PATH" "$cli_path"
 

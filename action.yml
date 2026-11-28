@@ -160,6 +160,7 @@ runs:
         STACKRADAR_GIT_DIR: ${{ steps.prepare.outputs.git-dir }}
         STACKRADAR_REPOSITORY_ROOT: ${{ steps.prepare.outputs.repository-root }}
         STACKRADAR_SCAN_SCOPE: ${{ steps.prepare.outputs.scope }}
+        STACKRADAR_ACTION_REF: ${{ github.action_ref }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_PATH: ${{ steps.prepare.outputs.path || inputs.path }}
         INPUT_API_URL: ${{ inputs.api-url }}
