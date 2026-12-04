@@ -39,6 +39,27 @@ write_output() {
   printf '%s=%s\n' "$name" "$value" >> "$GITHUB_OUTPUT"
 }
 
+write_summary() {
+  local line="$1"
+
+  if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
+    return 0
+  fi
+
+  # The summary is informational: a failed write must not fail a finished upload.
+  if ! printf '%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"; then
+    warn "Unable to write the job summary."
+  fi
+}
+
+is_markdown_link_url() {
+  local url="$1"
+  # http(s) only, and nothing that could end or inject Markdown link syntax.
+  local pattern='^https?://[^][:space:][:cntrl:]()<>[]+$'
+
+  [[ "$url" =~ $pattern ]]
+}
+
 write_path() {
   local path="$1"
 

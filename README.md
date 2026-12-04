@@ -30,6 +30,8 @@ jobs:
 
 The action maintains the default-branch inventory and uploads pull-request evidence from GitHub's attested PR merge commit. It prepares that exact revision in an isolated runner-temporary directory and does not modify the caller's workspace. StackRadar compares the complete scoped bundle with the last trusted default-branch bundle, so the GitHub App never reads pull-request metadata or repository code. Fork pull requests are skipped because limited-access evidence must come from the installed repository.
 
+After an upload, when the CLI reports a link to the upload, the action adds a "View in StackRadar" link to the job summary and sets the same link as the `url` output.
+
 By default, the action uses the latest published StackRadar CLI release and strict binary verification. Repository access uses the job's short-lived `GITHUB_TOKEN`; StackRadar's limited-access GitHub App does not receive repository Contents permission.
 
 ## Release Integrity
@@ -164,4 +166,5 @@ Strict verification of public `stackradar/stackradar-cli` release attestations d
 | `bundle-sha256` | Bundle SHA-256 digest. |
 | `upload-id` | StackRadar upload/run ID. |
 | `artifact-id` | StackRadar upload artifact ID. |
+| `url` | Link to the upload in StackRadar. Empty for dry runs and with CLI releases that do not print one yet. |
 | `status` | Final action status. |

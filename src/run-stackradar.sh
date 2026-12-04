@@ -198,6 +198,34 @@ run_upload() {
   write_output "upload-id" "$upload_id"
   write_output "artifact-id" "$artifact_id"
   write_output "status" "$status"
+
+  if [ "$dry_run" != "true" ]; then
+    write_upload_url "$output"
+  fi
+}
+
+# CLIs older than the first release that prints a url: line leave both unset.
+# The CLI prints url: on the line right after status:, and only there counts,
+# so nothing else in the combined stdout and stderr can set the link.
+write_upload_url() {
+  local cli_output="$1"
+  local url
+
+  url="$(printf '%s\n' "$cli_output" | awk '
+    after_status { if (sub(/^[ \t]*url: /, "")) print; exit }
+    /^[ \t]*status: / { after_status = 1 }
+  ')"
+  url="${url%$'\r'}"
+
+  if [ -z "$url" ]; then
+    return 0
+  fi
+
+  write_output "url" "$url"
+
+  if is_markdown_link_url "$url"; then
+    write_summary "[View in StackRadar]($url)"
+  fi
 }
 
 case "$mode" in
