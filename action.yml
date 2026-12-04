@@ -68,6 +68,9 @@ outputs:
   artifact-id:
     description: StackRadar upload artifact ID, when uploaded.
     value: ${{ steps.run.outputs.artifact-id }}
+  url:
+    description: Link to the upload in StackRadar, when uploaded.
+    value: ${{ steps.run.outputs.url }}
   status:
     description: Final action status.
     value: ${{ steps.run.outputs.status || steps.prepare.outputs.status }}

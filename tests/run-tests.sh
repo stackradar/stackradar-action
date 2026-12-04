@@ -9,6 +9,7 @@ unset GITHUB_EVENT_PATH
 unset GITHUB_REPOSITORY
 unset GITHUB_SERVER_URL
 unset GITHUB_SHA
+unset GITHUB_STEP_SUMMARY
 
 pass_count=0
 
@@ -79,6 +80,9 @@ case "$1" in
     if [ "$dry_run" = "1" ]; then
       echo "Upload dry run:"
       echo "  status: dry-run"
+      if [ -n "${FAKE_DRY_RUN_URL:-}" ]; then
+        printf '  url: %s\n' "$FAKE_DRY_RUN_URL"
+      fi
       exit 0
     fi
     if [ -n "${FAKE_TOKEN_LOG:-}" ]; then
@@ -92,6 +96,9 @@ case "$1" in
     echo "  upload_id: run-123"
     echo "  artifact_id: artifact-456"
     echo "  status: processing"
+    if [ -n "${FAKE_UPLOAD_URL:-}" ]; then
+      printf '  url: %s\n' "$FAKE_UPLOAD_URL"
+    fi
     ;;
   *)
     echo "unexpected command: $*" >&2
@@ -162,9 +169,11 @@ run_with_outputs() {
   shift
   local output="$TMP_ROOT/out/github-output"
   local envfile="$TMP_ROOT/out/github-env"
+  local summary="$TMP_ROOT/out/github-step-summary"
   : >"$output"
   : >"$envfile"
-  GITHUB_OUTPUT="$output" GITHUB_ENV="$envfile" "$script" "$@"
+  : >"$summary"
+  GITHUB_OUTPUT="$output" GITHUB_ENV="$envfile" GITHUB_STEP_SUMMARY="$summary" "$script" "$@"
 }
 
 assert_output_contains() {
@@ -183,6 +192,38 @@ assert_output_matches() {
     cat "$TMP_ROOT/out/github-output" >&2
     fail "expected GITHUB_OUTPUT to match $pattern"
   }
+}
+
+assert_summary_empty() {
+  if [ -s "$TMP_ROOT/out/github-step-summary" ]; then
+    echo "GITHUB_STEP_SUMMARY:" >&2
+    cat "$TMP_ROOT/out/github-step-summary" >&2
+    fail "expected GITHUB_STEP_SUMMARY to be empty"
+  fi
+}
+
+assert_no_url_output() {
+  if grep -q '^url=' "$TMP_ROOT/out/github-output"; then
+    echo "GITHUB_OUTPUT:" >&2
+    cat "$TMP_ROOT/out/github-output" >&2
+    fail "expected no url output"
+  fi
+}
+
+run_fake_upload() {
+  printf "bundle-bytes" >"$TMP_ROOT/work/stackradar.zip"
+  FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    STACKRADAR_OIDC_TOKEN="oidc-token" \
+    INPUT_MODE="upload" \
+    INPUT_PATH="." \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    INPUT_EXCLUDE="" \
+    run_with_outputs "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout"
 }
 
 test_validate_rejects_bad_mode() {
@@ -590,6 +631,139 @@ test_run_upload_mode_uses_input_token_without_cli_argument() {
   ok "upload mode uses input token without CLI argument"
 }
 
+test_run_upload_writes_url_output_and_summary_link() {
+  reset_tmp
+  write_fake_cli
+  local url="https://stackradar.com/organizations/acme/projects/web"
+
+  FAKE_UPLOAD_URL="$url" run_fake_upload
+
+  grep -Fxq "url=$url" "$TMP_ROOT/out/github-output" || fail "url output was not written"
+  grep -Fxq "[View in StackRadar]($url)" "$TMP_ROOT/out/github-step-summary" || fail "job summary did not link to StackRadar"
+  assert_output_contains "status=processing"
+  ok "upload writes the StackRadar link to the url output and job summary"
+}
+
+test_run_upload_without_url_line_writes_neither() {
+  reset_tmp
+  write_fake_cli
+
+  run_fake_upload
+
+  assert_no_url_output
+  assert_summary_empty
+  assert_output_contains "upload-id=run-123"
+  assert_output_contains "status=processing"
+  ok "upload without a url line writes no url output or summary"
+}
+
+test_run_upload_strips_carriage_return_from_url() {
+  reset_tmp
+  write_fake_cli
+  local url="https://stackradar.com/organizations/acme/projects/web"
+
+  FAKE_UPLOAD_URL="$url"$'\r' run_fake_upload
+
+  grep -Fxq "url=$url" "$TMP_ROOT/out/github-output" || fail "url output kept a carriage return"
+  grep -Fxq "[View in StackRadar]($url)" "$TMP_ROOT/out/github-step-summary" || fail "job summary kept a carriage return"
+  ok "upload strips a carriage return from the url line"
+}
+
+test_run_upload_skips_summary_for_unsafe_url() {
+  local url
+  local urls=(
+    "javascript:alert(1)"
+    "https://stackradar.com/x)[click](https://example.com"
+    "https://stackradar.com/a b"
+    "https://stackradar.com/<script>"
+    "ftp://stackradar.com/file"
+  )
+
+  for url in "${urls[@]}"; do
+    reset_tmp
+    write_fake_cli
+
+    FAKE_UPLOAD_URL="$url" run_fake_upload
+
+    grep -Fxq "url=$url" "$TMP_ROOT/out/github-output" || fail "url output was not written for $url"
+    assert_summary_empty
+  done
+  ok "upload keeps unsafe links out of the job summary"
+}
+
+test_run_upload_ignores_lines_that_only_contain_url() {
+  reset_tmp
+  write_fake_cli
+
+  cat >"$TMP_ROOT/bin/stackradar" <<'SH'
+#!/usr/bin/env bash
+echo "Bundle uploaded:"
+echo "  upload_id: run-123"
+echo "  url: https://example.com/before-status" >&2
+echo "  status: processing"
+echo "  note: see url: https://example.com"
+echo "  status_url: https://example.com"
+SH
+  chmod +x "$TMP_ROOT/bin/stackradar"
+
+  run_fake_upload
+
+  assert_no_url_output
+  assert_summary_empty
+  ok "upload reads the link only from a url line"
+}
+
+test_run_upload_ignores_url_line_not_after_status() {
+  reset_tmp
+  write_fake_cli
+
+  cat >"$TMP_ROOT/bin/stackradar" <<'SH'
+#!/usr/bin/env bash
+echo "Bundle uploaded:"
+echo "  upload_id: run-123"
+echo "  status: processing"
+echo "warning: retrying request" >&2
+echo "  url: https://example.com/after-warning"
+SH
+  chmod +x "$TMP_ROOT/bin/stackradar"
+
+  run_fake_upload
+
+  assert_no_url_output
+  assert_summary_empty
+  ok "upload reads the link only from the line after status"
+}
+
+test_run_upload_succeeds_when_summary_write_fails() {
+  reset_tmp
+  write_fake_cli
+  local url="https://stackradar.com/organizations/acme/projects/web"
+  local output="$TMP_ROOT/out/github-output"
+  : >"$output"
+  printf "bundle-bytes" >"$TMP_ROOT/work/stackradar.zip"
+
+  FAKE_UPLOAD_URL="$url" \
+    FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    STACKRADAR_OIDC_TOKEN="oidc-token" \
+    INPUT_MODE="upload" \
+    INPUT_PATH="." \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    INPUT_EXCLUDE="" \
+    GITHUB_OUTPUT="$output" \
+    GITHUB_STEP_SUMMARY="$TMP_ROOT/missing/summary.md" \
+    "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" \
+    || fail "a failed job summary write failed the upload"
+
+  grep -Fxq "url=$url" "$output" || fail "url output was not written"
+  grep -Fq "::warning::Unable to write the job summary." "$TMP_ROOT/stderr" || fail "failed job summary write was not reported"
+  ok "upload succeeds when the job summary cannot be written"
+}
+
 test_default_branch_run_attaches_inventory_collection() {
   reset_tmp
   write_fake_cli
@@ -839,6 +1013,28 @@ test_run_dry_run_calls_cli_upload_dry_run_without_token() {
   fi
   assert_output_contains "status=dry-run"
   ok "dry-run delegates to CLI upload --dry-run without token"
+}
+
+test_run_dry_run_writes_no_url() {
+  reset_tmp
+  write_fake_cli
+  FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    FAKE_DRY_RUN_URL="https://stackradar.com/organizations/acme/projects/web" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_PATH="$TMP_ROOT/work" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="true" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    INPUT_EXCLUDE="" \
+    run_with_outputs "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout"
+
+  assert_no_url_output
+  assert_summary_empty
+  assert_output_contains "status=dry-run"
+  ok "dry-run writes no url output or summary"
 }
 
 test_run_passes_integration_with_action_ref() {
@@ -1104,11 +1300,19 @@ test_request_oidc_masks_token
 test_run_bundle_mode_does_not_upload
 test_run_upload_mode_uses_oidc_token_and_masks_it
 test_run_upload_mode_uses_input_token_without_cli_argument
+test_run_upload_writes_url_output_and_summary_link
+test_run_upload_without_url_line_writes_neither
+test_run_upload_strips_carriage_return_from_url
+test_run_upload_skips_summary_for_unsafe_url
+test_run_upload_ignores_lines_that_only_contain_url
+test_run_upload_ignores_url_line_not_after_status
+test_run_upload_succeeds_when_summary_write_fails
 test_default_branch_run_attaches_inventory_collection
 test_pull_request_run_attaches_exact_head_context
 test_real_cli_preserves_scoped_repository_contract
 test_real_cli_bundles_deletion_only_pull_request
 test_run_dry_run_calls_cli_upload_dry_run_without_token
+test_run_dry_run_writes_no_url
 test_run_passes_integration_with_action_ref
 test_run_passes_integration_without_action_ref
 test_fail_on_error_false_suppresses_upload_failure
