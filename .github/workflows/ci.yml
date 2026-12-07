@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stackradar/stackradar-cli
-          ref: c76b4cf561628259d199e155fb7f85348874e759 # main, sbom upload (unreleased)
+          ref: c76b4cf561628259d199e155fb7f85348874e759 # v0.4.0
           path: contract-cli
           persist-credentials: false
 
@@ -75,10 +75,66 @@ jobs:
           persist-credentials: false
 
       - name: Run local action
+        id: action
         uses: $/
         with:
-          cli-version: v0.3.0
+          cli-version: v0.4.0
           path: tests/fixtures/integration
           mode: bundle-and-upload
           dry-run: "true"
           verify: strict
+          sbom: tests/fixtures/sbom/
+
+      # Pull requests from forks skip the bundle; the SBOM dry run still runs.
+      - name: Check bundle and SBOM dry runs
+        shell: bash
+        env:
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          STATUS: ${{ steps.action.outputs.status }}
+          SBOM_STATUS: ${{ steps.action.outputs.sbom-status }}
+        run: |
+          expected_status="dry-run"
+          if [ "$FORK" = "true" ]; then
+            expected_status="skipped"
+          fi
+          if [ "$STATUS" != "$expected_status" ]; then
+            echo "::error::Expected status $expected_status, got '$STATUS'."
+            exit 1
+          fi
+          if [ "$SBOM_STATUS" != "dry-run" ]; then
+            echo "::error::Expected sbom-status dry-run, got '$SBOM_STATUS'."
+            exit 1
+          fi
+
+      # The bundle fails to prepare; the SBOM dry run must still run.
+      - name: Run local action with a failed bundle
+        id: failed-bundle
+        uses: $/
+        with:
+          cli-version: v0.4.0
+          path: tests/fixtures/does-not-exist
+          mode: bundle-and-upload
+          dry-run: "true"
+          verify: strict
+          fail-on-error: "false"
+          sbom: tests/fixtures/sbom/
+
+      - name: Check SBOM dry run after a failed bundle
+        shell: bash
+        env:
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          STATUS: ${{ steps.failed-bundle.outputs.status }}
+          SBOM_STATUS: ${{ steps.failed-bundle.outputs.sbom-status }}
+        run: |
+          expected_status="prepare-failed"
+          if [ "$FORK" = "true" ]; then
+            expected_status="skipped"
+          fi
+          if [ "$STATUS" != "$expected_status" ]; then
+            echo "::error::Expected status $expected_status, got '$STATUS'."
+            exit 1
+          fi
+          if [ "$SBOM_STATUS" != "dry-run" ]; then
+            echo "::error::Expected sbom-status dry-run, got '$SBOM_STATUS'."
+            exit 1
+          fi
