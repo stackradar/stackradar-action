@@ -66,7 +66,7 @@ run_bundle() {
   done <<< "$exclude_patterns"
 
   if output="$("${args[@]}" 2>&1)"; then
-    printf '%s\n' "$output"
+    print_cli_output "$output"
     return
   fi
 
@@ -74,12 +74,12 @@ run_bundle() {
     local pull_request_args=("${args[@]}" --allow-empty)
 
     if output="$("${pull_request_args[@]}" 2>&1)"; then
-      printf '%s\n' "$output"
+      print_cli_output "$output"
       return
     fi
   fi
 
-  printf '%s\n' "$output" >&2
+  print_cli_output "$output" >&2
   handle_failure "bundle-failed" "StackRadar bundle failed. No supported dependency files were found under $scan_path, or discovery failed."
 }
 
@@ -181,11 +181,11 @@ run_upload() {
   fi
 
   if ! output="$(STACKRADAR_TOKEN="$token" "${args[@]}" 2>&1)"; then
-    printf '%s\n' "$output" >&2
+    print_cli_output "$output" >&2
     handle_failure "upload-failed" "StackRadar upload failed."
   fi
 
-  printf '%s\n' "$output"
+  print_cli_output "$output"
 
   upload_id="$(printf '%s\n' "$output" | awk -F': ' '/upload_id:/ { print $2; exit }')"
   artifact_id="$(printf '%s\n' "$output" | awk -F': ' '/artifact_id:/ { print $2; exit }')"
