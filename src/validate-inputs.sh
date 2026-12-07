@@ -10,6 +10,8 @@ verify="${INPUT_VERIFY:-strict}"
 dry_run="${INPUT_DRY_RUN:-false}"
 fail_on_error="${INPUT_FAIL_ON_ERROR:-true}"
 api_url="${INPUT_API_URL:-https://stackradar.com}"
+sbom="${INPUT_SBOM:-}"
+github_event_name="${GITHUB_EVENT_NAME:-}"
 
 case "$mode" in
   bundle-and-upload|bundle|upload)
@@ -39,6 +41,22 @@ require_value "api-url" "$api_url"
 
 if [ "$mode" = "upload" ]; then
   require_value "bundle-path" "${INPUT_BUNDLE_PATH:-}"
+fi
+
+if [ -n "$sbom" ] && [ -z "$(printf '%s' "$sbom" | tr -d '[:space:]')" ]; then
+  die "sbom must name at least one file, folder or glob."
+fi
+
+if [ -n "$sbom" ] && [ "$mode" = "bundle" ]; then
+  die "sbom cannot be used with mode: bundle, which uploads nothing. Use mode: bundle-and-upload or mode: upload."
+fi
+
+if [ -n "$sbom" ]; then
+  case "$github_event_name" in
+    pull_request|pull_request_target)
+      echo "::notice::SBOM upload is skipped on pull request events."
+      ;;
+  esac
 fi
 
 if [ "$verify" = "false" ]; then
