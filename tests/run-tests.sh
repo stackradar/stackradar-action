@@ -1430,7 +1430,19 @@ test_validate_notices_sbom_skip_on_pull_requests() {
   if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
     fail "validate-inputs should not add an SBOM notice without sbom"
   fi
-  ok "validate-inputs notices that SBOM upload is skipped on pull request events"
+
+  GITHUB_EVENT_NAME="pull_request" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="true" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_SBOM="dist/sbom.spdx.json" \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+    fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on pull requests"
+  fi
+  ok "validate-inputs notices that SBOM upload is skipped on pull request events unless dry-run"
 }
 
 test_sbom_upload_passes_one_path() {
@@ -1447,6 +1459,7 @@ test_sbom_upload_passes_one_path() {
   test "$(cat "$TMP_ROOT/sbom-cwd.log")" = "$(cd "$TMP_ROOT/work" && pwd)" ||
     fail "sbom upload did not run from the caller workspace"
   assert_output_contains "sbom-upload-id=sbom-789"
+  assert_output_contains "sbom-status=uploaded"
   ok "sbom upload passes one path from the workspace"
 }
 
@@ -1559,6 +1572,7 @@ test_sbom_upload_dry_run_without_token() {
   if grep -q '^sbom-upload-id=' "$TMP_ROOT/out/github-output"; then
     fail "SBOM dry run should not set sbom-upload-id"
   fi
+  assert_output_contains "sbom-status=dry-run"
   ok "sbom dry run calls sbom upload --dry-run without a token"
 }
 
@@ -1589,6 +1603,7 @@ test_sbom_upload_failure_fails_or_warns() {
   if grep -q '^sbom-upload-id=' "$TMP_ROOT/out/github-output"; then
     fail "a failed SBOM upload should not set sbom-upload-id"
   fi
+  assert_output_contains "sbom-status=failed"
   ok "a failed SBOM upload fails, or warns with fail-on-error false"
 }
 
@@ -1619,6 +1634,7 @@ test_sbom_upload_explains_cli_without_sbom_command() {
     run_fake_sbom ||
     fail "fail-on-error false should suppress the old CLI error"
   grep -Fq "::warning::SBOM upload needs a StackRadar CLI release" "$TMP_ROOT/stderr" || fail "the old CLI error was not downgraded to a warning"
+  assert_output_contains "sbom-status=failed"
   ok "sbom upload explains a CLI release without the sbom command"
 }
 
@@ -1714,6 +1730,7 @@ test_real_cli_sbom_dry_run() {
   if grep -q '^sbom-upload-id=' "$TMP_ROOT/out/github-output"; then
     fail "real CLI SBOM dry run should not set sbom-upload-id"
   fi
+  assert_output_contains "sbom-status=dry-run"
   ok "real CLI and action agree on the SBOM dry run"
 }
 

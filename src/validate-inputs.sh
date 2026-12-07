@@ -51,7 +51,8 @@ if [ -n "$sbom" ] && [ "$mode" = "bundle" ]; then
   die "sbom cannot be used with mode: bundle, which uploads nothing. Use mode: bundle-and-upload or mode: upload."
 fi
 
-if [ -n "$sbom" ]; then
+# A dry run sends nothing, so it still runs on pull request events.
+if [ -n "$sbom" ] && [ "$dry_run" != "true" ]; then
   case "$github_event_name" in
     pull_request|pull_request_target)
       echo "::notice::SBOM upload is skipped on pull request events."

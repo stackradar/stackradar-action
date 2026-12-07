@@ -28,6 +28,7 @@ export STACKRADAR_INTEGRATION="stackradar-action${action_ref:+@$action_ref}"
 sbom_failure() {
   local message="$1"
 
+  write_output "sbom-status" "failed"
   if [ "$fail_on_error" = "false" ]; then
     warn "$message"
     exit 0
@@ -100,6 +101,7 @@ fi
 print_cli_output "$output"
 
 if [ "$dry_run" = "true" ]; then
+  write_output "sbom-status" "dry-run"
   exit 0
 fi
 
@@ -110,3 +112,4 @@ sbom_upload_id="$(printf '%s\n' "$output" | awk '
 sbom_upload_id="${sbom_upload_id%$'\r'}"
 
 write_output "sbom-upload-id" "$sbom_upload_id"
+write_output "sbom-status" "uploaded"

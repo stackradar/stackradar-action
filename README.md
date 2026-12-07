@@ -175,7 +175,7 @@ jobs:
           sbom-stream: ${{ matrix.variant }}-${{ matrix.arch }}
 ```
 
-The bundle and the SBOM upload both run even when the other fails, and the step fails afterwards unless `fail-on-error: false`. SBOMs are not uploaded on `pull_request` and `pull_request_target` events; the action adds a notice and uploads the bundle as usual. `sbom` cannot be combined with `mode: bundle`. With `dry-run: true`, the CLI checks the SBOM files and prints what it would upload.
+The bundle and the SBOM upload both run even when the other fails, and the step fails afterwards unless `fail-on-error: false`. SBOMs are not uploaded on `pull_request` and `pull_request_target` events; the action adds a notice and uploads the bundle as usual. `sbom` cannot be combined with `mode: bundle`. With `dry-run: true`, the CLI checks the SBOM files and prints what it would upload; this dry run also runs on pull request events. `sbom-status` says whether the SBOM upload ran: `uploaded`, `dry-run` or `failed`.
 
 ## Inputs
 
@@ -192,7 +192,7 @@ The bundle and the SBOM upload both run even when the other fails, and the step 
 | `fail-on-error` | `true` | When `false`, bundle, upload and SBOM upload failures become warnings. Verification failures still fail. |
 | `verify` | `strict` | `strict`, `checksum`, or `false`. |
 | `exclude` | | Newline-separated glob patterns passed to `stackradar bundle --exclude`. |
-| `sbom` | | SBOM files, folders or globs to upload after the bundle, one per line, relative to the workspace. Skipped on pull request events. See [Upload SBOMs](#upload-sboms). |
+| `sbom` | | SBOM files, folders or globs to upload after the bundle, one per line, relative to the workspace. Skipped on pull request events unless `dry-run` is `true`. See [Upload SBOMs](#upload-sboms). |
 | `sbom-stream` | repository name | Stream the SBOMs are uploaded into. |
 
 ## Verification
@@ -215,4 +215,5 @@ Strict verification of public `stackradar/stackradar-cli` release attestations d
 | `artifact-id` | StackRadar upload artifact ID. |
 | `url` | Link to the upload in StackRadar. Empty for dry runs and with CLI releases that do not print one yet. |
 | `sbom-upload-id` | StackRadar upload ID of the SBOM upload. Empty for dry runs and when `sbom` is not set. |
+| `sbom-status` | `uploaded`, `dry-run` or `failed`. Empty when the SBOM upload did not run. |
 | `status` | Final action status. |
