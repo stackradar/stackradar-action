@@ -39,6 +39,15 @@ write_output() {
   printf '%s=%s\n' "$name" "$value" >> "$GITHUB_OUTPUT"
 }
 
+# Prints CLI output with workflow commands turned off, so a filename or server message cannot inject one.
+print_cli_output() {
+  local text="$1"
+  local stop_token
+
+  stop_token="stackradar-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  printf '::stop-commands::%s\n%s\n::%s::\n' "$stop_token" "$text" "$stop_token"
+}
+
 write_summary() {
   local line="$1"
 

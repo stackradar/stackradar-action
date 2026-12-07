@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stackradar/stackradar-cli
-          ref: c6087b69ccc9a367c50efbe9816e51c97297caae # v0.3.0
+          ref: c76b4cf561628259d199e155fb7f85348874e759 # main, sbom upload (unreleased)
           path: contract-cli
           persist-credentials: false
 
