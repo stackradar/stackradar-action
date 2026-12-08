@@ -58,7 +58,8 @@ required.
 GitHub Actions users should prefer OIDC over stored secrets. With
 `permissions: id-token: write`, this action requests a short-lived GitHub OIDC
 token only when an upload is actually needed. No token is requested for
-`mode: bundle` or `dry-run: true`.
+`mode: bundle` or `dry-run: true`. The SBOM upload requests a token of its own,
+right before it runs.
 
 Tokens are masked in logs and passed between steps only through GitHub's
 step-output mechanism. Upload tokens are passed to the CLI through
@@ -132,6 +133,50 @@ jobs:
           bundle-path: stackradar.zip
 ```
 
+## Upload SBOMs
+
+Set `sbom` to upload SBOMs your own steps built, such as with Syft or a CycloneDX plugin, after the dependency bundle. The action requests its own short-lived OIDC token for this upload, so the job needs `permissions: id-token: write`. SBOM upload needs a CLI release that includes `stackradar sbom upload`; with an older `cli-version` the step fails and says so.
+
+```yaml
+- uses: stackradar/stackradar-action@v1
+  with:
+    sbom: dist/sbom.spdx.json
+```
+
+Each line of `sbom` is a file, a folder or a glob, relative to the workspace. Write one path per line; a path may contain spaces. A folder contributes the CycloneDX and SPDX JSON files at its top level, and a glob the SBOMs among its matches.
+
+```yaml
+- uses: stackradar/stackradar-action@v1
+  with:
+    sbom: |
+      dist/*.spdx.json
+      reports/sbom/
+```
+
+The SBOMs of one call go into one stream, and each upload replaces that stream's packages with those of the new files. The stream defaults to the repository name. Give each job of a matrix its own stream with `sbom-stream`, or the jobs replace each other's SBOMs:
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        variant: [server, worker]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v5
+      # Build and write dist/sbom.spdx.json for this variant and architecture.
+      - uses: stackradar/stackradar-action@v1
+        with:
+          sbom: dist/sbom.spdx.json
+          sbom-stream: ${{ matrix.variant }}-${{ matrix.arch }}
+```
+
+The bundle and the SBOM upload both run even when the other fails, and the step fails afterwards unless `fail-on-error: false`. SBOMs are not uploaded on `pull_request` and `pull_request_target` events; the action adds a notice and uploads the bundle as usual. `sbom` cannot be combined with `mode: bundle`. With `dry-run: true`, the CLI checks the SBOM files and prints what it would upload; this dry run also runs on pull request events. `sbom-status` says whether the SBOM upload ran: `uploaded`, `dry-run` or `failed`.
+
 ## Inputs
 
 | Input | Default | Description |
@@ -143,10 +188,12 @@ jobs:
 | `oidc-audience` | `stackradar.com` | Audience requested for the GitHub Actions OIDC token. |
 | `token` | | Upload token override for non-standard testing. Prefer OIDC in GitHub Actions. |
 | `bundle-path` | runner temp file | Bundle output path, or existing bundle path in `mode: upload`. |
-| `dry-run` | `false` | Calls `stackradar upload --dry-run`; no OIDC token is requested and no upload happens. |
-| `fail-on-error` | `true` | When `false`, bundle/upload failures become warnings. Verification failures still fail. |
+| `dry-run` | `false` | Calls `stackradar upload --dry-run`, and `stackradar sbom upload --dry-run` when `sbom` is set; no OIDC token is requested and no upload happens. |
+| `fail-on-error` | `true` | When `false`, bundle, upload and SBOM upload failures become warnings. Verification failures still fail. |
 | `verify` | `strict` | `strict`, `checksum`, or `false`. |
 | `exclude` | | Newline-separated glob patterns passed to `stackradar bundle --exclude`. |
+| `sbom` | | SBOM files, folders or globs to upload after the bundle, one per line, relative to the workspace. Skipped on pull request events unless `dry-run` is `true`. See [Upload SBOMs](#upload-sboms). |
+| `sbom-stream` | repository name | Stream the SBOMs are uploaded into. |
 
 ## Verification
 
@@ -167,4 +214,6 @@ Strict verification of public `stackradar/stackradar-cli` release attestations d
 | `upload-id` | StackRadar upload/run ID. |
 | `artifact-id` | StackRadar upload artifact ID. |
 | `url` | Link to the upload in StackRadar. Empty for dry runs and with CLI releases that do not print one yet. |
+| `sbom-upload-id` | StackRadar upload ID of the SBOM upload. Empty for dry runs and when `sbom` is not set. |
+| `sbom-status` | `uploaded`, `dry-run` or `failed`. Empty when the SBOM upload did not run. |
 | `status` | Final action status. |

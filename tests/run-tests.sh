@@ -100,6 +100,51 @@ case "$1" in
       printf '  url: %s\n' "$FAKE_UPLOAD_URL"
     fi
     ;;
+  sbom)
+    if [ "${FAKE_SBOM_UNSUPPORTED:-}" = "1" ]; then
+      echo 'Error: unknown command "sbom" for "stackradar"' >&2
+      exit 1
+    fi
+    shift
+    if [ "${1:-}" != "upload" ]; then
+      echo "unexpected sbom command: $*" >&2
+      exit 99
+    fi
+    shift
+    if [ "${1:-}" = "--help" ]; then
+      echo "Upload SBOM files into a stream"
+      exit 0
+    fi
+    if [ -n "${FAKE_SBOM_ARGS_LOG:-}" ]; then
+      printf '%s\n' "$@" > "$FAKE_SBOM_ARGS_LOG"
+    fi
+    if [ -n "${FAKE_SBOM_CWD_LOG:-}" ]; then
+      pwd > "$FAKE_SBOM_CWD_LOG"
+    fi
+    if [ -n "${FAKE_TOKEN_LOG:-}" ]; then
+      printf '%s\n' "${STACKRADAR_TOKEN:-}" > "$FAKE_TOKEN_LOG"
+    fi
+    if [ -n "${FAKE_SBOM_ENV_LOG:-}" ]; then
+      printf 'ingest_key=%s\n' "${STACKRADAR_INGEST_KEY-<unset>}" > "$FAKE_SBOM_ENV_LOG"
+    fi
+    for arg in "$@"; do
+      if [ "$arg" = "--dry-run" ]; then
+        echo "SBOM upload dry run:"
+        echo "  stream: radar"
+        echo "  status: dry-run"
+        exit 0
+      fi
+    done
+    if [ "${FAKE_SBOM_FAIL:-}" = "1" ]; then
+      echo "SBOM upload failed with HTTP 422: invalid SBOM" >&2
+      exit 3
+    fi
+    echo "SBOM uploaded:"
+    echo "  upload_id: sbom-789"
+    echo "  status: processing"
+    echo "  stream: radar"
+    echo "  files: 2"
+    ;;
   *)
     echo "unexpected command: $*" >&2
     exit 99
@@ -1286,7 +1331,413 @@ test_install_rejects_ambient_trust_overrides() {
   ok "install rejects ambient trust overrides"
 }
 
+run_fake_sbom() {
+  FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    FAKE_SBOM_ARGS_LOG="$TMP_ROOT/sbom-args.log" \
+    FAKE_SBOM_CWD_LOG="$TMP_ROOT/sbom-cwd.log" \
+    FAKE_TOKEN_LOG="$TMP_ROOT/token.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    GITHUB_WORKSPACE="$TMP_ROOT/work" \
+    INPUT_API_URL="https://stackradar.com" \
+    run_with_outputs "$ROOT/src/upload-sbom.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+}
+
+assert_sbom_args() {
+  local expected="$1"
+  test "$(cat "$TMP_ROOT/sbom-args.log")" = "$expected" || {
+    echo "sbom upload arguments:" >&2
+    cat "$TMP_ROOT/sbom-args.log" >&2
+    fail "sbom upload was not called with the expected arguments"
+  }
+}
+
+test_validate_rejects_sbom_with_bundle_mode() {
+  reset_tmp
+  if INPUT_MODE="bundle" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_SBOM="dist/sbom.spdx.json" \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "validate-inputs should reject sbom with mode: bundle"
+  fi
+  grep -Fq "sbom cannot be used with mode: bundle" "$TMP_ROOT/stderr" || fail "sbom with bundle mode error was unclear"
+
+  INPUT_MODE="upload" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="stackradar.zip" \
+    INPUT_SBOM="dist/sbom.spdx.json" \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" ||
+    fail "validate-inputs should accept sbom with mode: upload"
+  ok "validate-inputs rejects sbom with mode: bundle"
+}
+
+test_validate_rejects_blank_sbom() {
+  reset_tmp
+  if INPUT_MODE="bundle-and-upload" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_SBOM=$'  \n\n' \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "validate-inputs should reject an sbom input with no paths"
+  fi
+  grep -Fq "sbom must name at least one file, folder or glob" "$TMP_ROOT/stderr" || fail "blank sbom error was unclear"
+  ok "validate-inputs rejects an sbom input with no paths"
+}
+
+test_validate_notices_sbom_skip_on_pull_requests() {
+  reset_tmp
+  local event
+  for event in pull_request pull_request_target; do
+    GITHUB_EVENT_NAME="$event" \
+      INPUT_MODE="bundle-and-upload" \
+      INPUT_VERIFY="strict" \
+      INPUT_DRY_RUN="false" \
+      INPUT_FAIL_ON_ERROR="true" \
+      INPUT_API_URL="https://stackradar.com" \
+      INPUT_SBOM="dist/sbom.spdx.json" \
+      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+    grep -Fxq "::notice::SBOM upload is skipped on pull request events." "$TMP_ROOT/stdout" ||
+      fail "validate-inputs did not explain the skipped SBOM upload on $event"
+  done
+
+  GITHUB_EVENT_NAME="push" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_SBOM="dist/sbom.spdx.json" \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+    fail "validate-inputs should not add an SBOM notice on push"
+  fi
+
+  GITHUB_EVENT_NAME="pull_request" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_SBOM="" \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+    fail "validate-inputs should not add an SBOM notice without sbom"
+  fi
+
+  GITHUB_EVENT_NAME="pull_request" \
+    INPUT_MODE="bundle-and-upload" \
+    INPUT_VERIFY="strict" \
+    INPUT_DRY_RUN="true" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_SBOM="dist/sbom.spdx.json" \
+    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+    fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on pull requests"
+  fi
+  ok "validate-inputs notices that SBOM upload is skipped on pull request events unless dry-run"
+}
+
+test_sbom_upload_passes_one_path() {
+  reset_tmp
+  write_fake_cli
+  STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/sbom.spdx.json" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  assert_sbom_args $'--api-url\nhttps://stackradar.com\n--\ndist/sbom.spdx.json'
+  test "$(cat "$TMP_ROOT/sbom-cwd.log")" = "$(cd "$TMP_ROOT/work" && pwd)" ||
+    fail "sbom upload did not run from the caller workspace"
+  assert_output_contains "sbom-upload-id=sbom-789"
+  assert_output_contains "sbom-status=uploaded"
+  ok "sbom upload passes one path from the workspace"
+}
+
+test_sbom_upload_passes_each_line_as_one_argument() {
+  reset_tmp
+  write_fake_cli
+  # A matching file must stay unexpanded: the CLI expands globs itself.
+  mkdir -p "$TMP_ROOT/work/dist"
+  printf '{}' >"$TMP_ROOT/work/dist/a.spdx.json"
+  STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM=$'dist/*.spdx.json\n\n  build output/sbom.cdx.json  \r\nreports/sbom/\n--help\n' \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  assert_sbom_args $'--api-url\nhttps://stackradar.com\n--\ndist/*.spdx.json\nbuild output/sbom.cdx.json\nreports/sbom/\n--help'
+  ok "sbom upload passes each line as one unexpanded path argument"
+}
+
+test_sbom_upload_passes_stream_only_when_set() {
+  reset_tmp
+  write_fake_cli
+  STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_SBOM_STREAM="web-arm64" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  assert_sbom_args $'--api-url\nhttps://stackradar.com\n--stream\nweb-arm64\n--\ndist/'
+
+  STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_SBOM_STREAM="" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  if grep -Fxq -- "--stream" "$TMP_ROOT/sbom-args.log"; then
+    fail "sbom upload should leave the stream to the CLI when sbom-stream is empty"
+  fi
+  ok "sbom upload passes --stream only when sbom-stream is set"
+}
+
+test_sbom_upload_uses_its_own_token_and_masks_it() {
+  reset_tmp
+  write_fake_cli
+  FAKE_SBOM_ENV_LOG="$TMP_ROOT/sbom-env.log" \
+    STACKRADAR_INGEST_KEY="caller-ingest-key" \
+    STACKRADAR_OIDC_TOKEN="bundle-oidc-token" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  grep -Fq "::add-mask::sbom-oidc-token" "$TMP_ROOT/stdout" || fail "SBOM OIDC token was not masked"
+  grep -Fxq "sbom-oidc-token" "$TMP_ROOT/token.log" || fail "SBOM OIDC token was not passed through STACKRADAR_TOKEN"
+  grep -Fxq "ingest_key=<unset>" "$TMP_ROOT/sbom-env.log" || fail "a caller Ingest Key reached the CLI"
+  if grep -Fq "token" "$TMP_ROOT/sbom-args.log"; then
+    fail "SBOM token should not be passed as a CLI argument"
+  fi
+
+  STACKRADAR_SBOM_OIDC_TOKEN="" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="static-token" \
+    run_fake_sbom
+
+  grep -Fq "::add-mask::static-token" "$TMP_ROOT/stdout" || fail "input token was not masked for the SBOM upload"
+  grep -Fxq "static-token" "$TMP_ROOT/token.log" || fail "input token was not used for the SBOM upload"
+  ok "sbom upload uses its own OIDC token, or the token input, and masks it"
+}
+
+test_sbom_upload_without_token_fails() {
+  reset_tmp
+  write_fake_cli
+  if STACKRADAR_SBOM_OIDC_TOKEN="" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom; then
+    fail "sbom upload without a token should fail"
+  fi
+  grep -Fq "::error::Unable to upload SBOMs without a token" "$TMP_ROOT/stderr" || fail "missing SBOM token error was unclear"
+  test ! -e "$TMP_ROOT/sbom-args.log" || fail "sbom upload should not run without a token"
+  ok "sbom upload fails without a token"
+}
+
+test_sbom_upload_dry_run_without_token() {
+  reset_tmp
+  write_fake_cli
+  STACKRADAR_TOKEN="caller-token" \
+    STACKRADAR_SBOM_OIDC_TOKEN="" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="true" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  assert_sbom_args $'--api-url\nhttps://stackradar.com\n--dry-run\n--\ndist/'
+  test "$(cat "$TMP_ROOT/token.log")" = "" || fail "SBOM dry run should pass no token"
+  grep -Fq "SBOM upload dry run:" "$TMP_ROOT/stdout" || fail "SBOM dry-run report was not printed"
+  if grep -q '^sbom-upload-id=' "$TMP_ROOT/out/github-output"; then
+    fail "SBOM dry run should not set sbom-upload-id"
+  fi
+  assert_output_contains "sbom-status=dry-run"
+  ok "sbom dry run calls sbom upload --dry-run without a token"
+}
+
+test_sbom_upload_failure_fails_or_warns() {
+  reset_tmp
+  write_fake_cli
+  if FAKE_SBOM_FAIL="1" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom; then
+    fail "a failed SBOM upload should fail when fail-on-error is true"
+  fi
+  grep -Fq "::error::StackRadar SBOM upload failed." "$TMP_ROOT/stderr" || fail "SBOM upload failure was not an error"
+  grep -Fq "invalid SBOM" "$TMP_ROOT/stderr" || fail "CLI output for the failed SBOM upload was hidden"
+
+  FAKE_SBOM_FAIL="1" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="false" \
+    INPUT_TOKEN="" \
+    run_fake_sbom ||
+    fail "fail-on-error false should suppress a failed SBOM upload"
+  grep -Fq "::warning::StackRadar SBOM upload failed." "$TMP_ROOT/stderr" || fail "SBOM upload failure was not downgraded to a warning"
+  if grep -q '^sbom-upload-id=' "$TMP_ROOT/out/github-output"; then
+    fail "a failed SBOM upload should not set sbom-upload-id"
+  fi
+  assert_output_contains "sbom-status=failed"
+  ok "a failed SBOM upload fails, or warns with fail-on-error false"
+}
+
+test_sbom_upload_explains_cli_without_sbom_command() {
+  reset_tmp
+  write_fake_cli
+  if FAKE_SBOM_UNSUPPORTED="1" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom; then
+    fail "an SBOM upload with a CLI that has no sbom command should fail"
+  fi
+  grep -Fq "::error::SBOM upload needs a StackRadar CLI release that includes stackradar sbom upload." "$TMP_ROOT/stderr" ||
+    fail "the old CLI error did not name the missing command"
+  if grep -Fq "unknown command" "$TMP_ROOT/stderr"; then
+    fail "the old CLI error should not be only the CLI's unknown command message"
+  fi
+
+  FAKE_SBOM_UNSUPPORTED="1" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="false" \
+    INPUT_TOKEN="" \
+    run_fake_sbom ||
+    fail "fail-on-error false should suppress the old CLI error"
+  grep -Fq "::warning::SBOM upload needs a StackRadar CLI release" "$TMP_ROOT/stderr" || fail "the old CLI error was not downgraded to a warning"
+  assert_output_contains "sbom-status=failed"
+  ok "sbom upload explains a CLI release without the sbom command"
+}
+
+test_sbom_upload_passes_integration() {
+  reset_tmp
+  write_fake_cli
+  FAKE_INTEGRATION_LOG="$TMP_ROOT/integration.log" \
+    STACKRADAR_ACTION_REF="v1" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  test "$(cat "$TMP_ROOT/integration.log")" = $'sbom stackradar-action@v1\nsbom stackradar-action@v1' || {
+    cat "$TMP_ROOT/integration.log" >&2
+    fail "STACKRADAR_INTEGRATION did not reach the SBOM upload"
+  }
+  ok "sbom upload receives STACKRADAR_INTEGRATION"
+}
+
+test_sbom_upload_turns_off_workflow_commands_for_cli_output() {
+  reset_tmp
+  write_fake_cli
+  FAKE_SBOM_FAIL="1" \
+    STACKRADAR_SBOM_OIDC_TOKEN="sbom-oidc-token" \
+    INPUT_SBOM="dist/" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="false" \
+    INPUT_TOKEN="" \
+    run_fake_sbom
+
+  local stop_token
+  stop_token="$(sed -n 's/^::stop-commands::\(.*\)$/\1/p' "$TMP_ROOT/stderr")"
+  test -n "$stop_token" || fail "CLI output was printed with workflow commands on"
+  awk -v token="::$stop_token::" '
+    /invalid SBOM/ { inside_seen = started && !ended }
+    /^::stop-commands::/ { started = 1 }
+    $0 == token { ended = 1 }
+    END { exit !(inside_seen && ended) }
+  ' "$TMP_ROOT/stderr" || fail "CLI output was not inside the stop-commands block"
+  tail -n 1 "$TMP_ROOT/stderr" | grep -Fq "::warning::StackRadar SBOM upload failed." ||
+    fail "the warning must come after workflow commands are turned back on"
+  ok "sbom upload prints CLI output with workflow commands turned off"
+}
+
+test_request_oidc_honors_fail_on_error_for_sbom_token() {
+  reset_tmp
+  if ACTIONS_ID_TOKEN_REQUEST_URL="" \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN="" \
+    INPUT_OIDC_AUDIENCE="stackradar.com" \
+    run_with_outputs "$ROOT/src/request-oidc-token.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "a missing OIDC permission should fail by default"
+  fi
+  grep -Fq "::error::Unable to request a GitHub Actions OIDC token." "$TMP_ROOT/stderr" || fail "missing OIDC permission error was unclear"
+
+  ACTIONS_ID_TOKEN_REQUEST_URL="" \
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN="" \
+    INPUT_OIDC_AUDIENCE="stackradar.com" \
+    INPUT_FAIL_ON_ERROR="false" \
+    run_with_outputs "$ROOT/src/request-oidc-token.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" ||
+    fail "fail-on-error false should turn a failed OIDC request into a warning"
+  grep -Fq "::warning::Unable to request a GitHub Actions OIDC token." "$TMP_ROOT/stderr" || fail "failed OIDC request was not a warning"
+  if grep -q '^token=' "$TMP_ROOT/out/github-output"; then
+    fail "a failed OIDC request should not output a token"
+  fi
+  ok "request-oidc-token honors fail-on-error when it is passed"
+}
+
+test_real_cli_sbom_dry_run() {
+  reset_tmp
+  local cli_path="${STACKRADAR_REAL_CLI_PATH:?STACKRADAR_REAL_CLI_PATH is required for the cross-repository contract test}"
+
+  STACKRADAR_CLI_PATH="$cli_path" \
+    GITHUB_WORKSPACE="$ROOT" \
+    GITHUB_REPOSITORY="acme/radar" \
+    INPUT_SBOM=$'tests/fixtures/sbom/\n' \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_DRY_RUN="true" \
+    INPUT_FAIL_ON_ERROR="true" \
+    INPUT_TOKEN="" \
+    run_with_outputs "$ROOT/src/upload-sbom.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr" || {
+    cat "$TMP_ROOT/stdout" "$TMP_ROOT/stderr" >&2
+    fail "real CLI sbom upload --dry-run failed"
+  }
+
+  grep -Fxq "SBOM upload dry run:" "$TMP_ROOT/stdout" || fail "real CLI did not print the SBOM dry-run report"
+  grep -Fxq "  stream: radar" "$TMP_ROOT/stdout" || fail "real CLI did not default the stream to the repository name"
+  grep -Fq "cyclonedx.json" "$TMP_ROOT/stdout" || fail "real CLI did not take the CycloneDX fixture from the folder"
+  grep -Fxq "  file_count: 1" "$TMP_ROOT/stdout" || fail "real CLI did not count one SBOM file"
+  grep -Fxq "  status: dry-run" "$TMP_ROOT/stdout" || fail "real CLI did not end the SBOM dry-run report"
+  if grep -q '^sbom-upload-id=' "$TMP_ROOT/out/github-output"; then
+    fail "real CLI SBOM dry run should not set sbom-upload-id"
+  fi
+  assert_output_contains "sbom-status=dry-run"
+  ok "real CLI and action agree on the SBOM dry run"
+}
+
 test_validate_rejects_bad_mode
+test_validate_rejects_sbom_with_bundle_mode
+test_validate_rejects_blank_sbom
+test_validate_notices_sbom_skip_on_pull_requests
 test_prepare_pull_request_uses_isolated_exact_head
 test_prepare_push_uses_event_commit_without_workspace_checkout
 test_prepare_repository_skips_fork_pull_requests
@@ -1320,5 +1771,17 @@ test_fail_on_error_false_suppresses_bundle_failure
 test_fail_on_error_false_suppresses_pull_request_context_failure
 test_install_maps_platform_and_outputs_cli_version
 test_install_rejects_ambient_trust_overrides
+test_sbom_upload_passes_one_path
+test_sbom_upload_passes_each_line_as_one_argument
+test_sbom_upload_passes_stream_only_when_set
+test_sbom_upload_uses_its_own_token_and_masks_it
+test_sbom_upload_without_token_fails
+test_sbom_upload_dry_run_without_token
+test_sbom_upload_failure_fails_or_warns
+test_sbom_upload_explains_cli_without_sbom_command
+test_sbom_upload_passes_integration
+test_sbom_upload_turns_off_workflow_commands_for_cli_output
+test_request_oidc_honors_fail_on_error_for_sbom_token
+test_real_cli_sbom_dry_run
 
 echo "$pass_count tests passed"

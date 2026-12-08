@@ -8,7 +8,7 @@ branding:
 
 inputs:
   cli-version:
-    description: StackRadar CLI version to download. Use latest or a tag such as v0.3.0.
+    description: StackRadar CLI version to download. Use latest or a tag such as v0.4.0.
     required: false
     default: latest
   mode:
@@ -34,11 +34,11 @@ inputs:
     description: Bundle output path for bundle modes, or existing bundle path for upload mode.
     required: false
   dry-run:
-    description: Call stackradar upload --dry-run instead of uploading.
+    description: Call stackradar upload --dry-run, and stackradar sbom upload --dry-run when sbom is set, instead of uploading.
     required: false
     default: "false"
   fail-on-error:
-    description: Fail the workflow on bundle or upload errors.
+    description: Fail the workflow on bundle, upload or SBOM upload errors.
     required: false
     default: "true"
   verify:
@@ -47,6 +47,12 @@ inputs:
     default: strict
   exclude:
     description: Newline-separated glob patterns to exclude from CLI discovery.
+    required: false
+  sbom:
+    description: SBOM files, folders or globs to upload after the dependency bundle, one per line, relative to the workspace. Skipped on pull request events unless dry-run is true.
+    required: false
+  sbom-stream:
+    description: Stream the SBOMs are uploaded into. Defaults to the repository name.
     required: false
 
 outputs:
@@ -71,6 +77,12 @@ outputs:
   url:
     description: Link to the upload in StackRadar, when uploaded.
     value: ${{ steps.run.outputs.url }}
+  sbom-upload-id:
+    description: StackRadar upload ID of the SBOM upload, when uploaded.
+    value: ${{ steps.sbom.outputs.sbom-upload-id }}
+  sbom-status:
+    description: SBOM upload result, uploaded, dry-run or failed. Empty when the SBOM upload did not run.
+    value: ${{ steps.sbom.outputs.sbom-status }}
   status:
     description: Final action status.
     value: ${{ steps.run.outputs.status || steps.prepare.outputs.status }}
@@ -79,6 +91,7 @@ runs:
   using: composite
   steps:
     - name: Validate inputs
+      id: validate
       shell: bash
       env:
         INPUT_MODE: ${{ inputs.mode }}
@@ -87,6 +100,7 @@ runs:
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
         INPUT_API_URL: ${{ inputs.api-url }}
         INPUT_BUNDLE_PATH: ${{ inputs.bundle-path }}
+        INPUT_SBOM: ${{ inputs.sbom }}
       run: |
         action_path="$GITHUB_ACTION_PATH"
         if command -v cygpath >/dev/null 2>&1; then
@@ -109,14 +123,27 @@ runs:
         fi
         bash "$action_path/src/prepare-repository.sh"
 
+    # The CLI is installed when the bundle can run, or when the SBOM upload will run even though it cannot.
+    # An SBOM dry run sends nothing, so it is not skipped on pull request events.
     - name: Install cosign
-      if: ${{ steps.prepare.outputs.skip != 'true' && inputs.verify != 'false' }}
+      id: cosign
+      if: >-
+        ${{ !cancelled() && steps.validate.outcome == 'success'
+        && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
+        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')))
+        && inputs.verify != 'false' }}
       uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
       with:
         cosign-release: v3.1.4
 
     - name: Install SLSA verifier
-      if: ${{ steps.prepare.outputs.skip != 'true' && inputs.verify == 'strict' }}
+      id: slsa-verifier
+      if: >-
+        ${{ !cancelled() && steps.validate.outcome == 'success'
+        && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
+        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')))
+        && steps.cosign.outcome != 'failure'
+        && inputs.verify == 'strict' }}
       shell: bash
       run: |
         action_path="$GITHUB_ACTION_PATH"
@@ -127,7 +154,12 @@ runs:
 
     - name: Download, verify, and install CLI
       id: install
-      if: ${{ steps.prepare.outputs.skip != 'true' }}
+      if: >-
+        ${{ !cancelled() && steps.validate.outcome == 'success'
+        && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
+        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')))
+        && steps.cosign.outcome != 'failure'
+        && steps.slsa-verifier.outcome != 'failure' }}
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -178,6 +210,49 @@ runs:
           action_path="$(cygpath -u "$action_path")"
         fi
         bash "$action_path/src/run-stackradar.sh"
+
+    # Runs after a failed bundle too: the two uploads are independent, and the job still fails at the end.
+    - name: Request GitHub OIDC token for SBOM upload
+      id: sbom-oidc
+      if: >-
+        ${{ !cancelled() && steps.install.outcome == 'success'
+        && inputs.sbom != '' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+        && inputs.dry-run != 'true' && inputs.token == '' }}
+      shell: bash
+      env:
+        INPUT_OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        action_path="$GITHUB_ACTION_PATH"
+        if command -v cygpath >/dev/null 2>&1; then
+          action_path="$(cygpath -u "$action_path")"
+        fi
+        bash "$action_path/src/request-oidc-token.sh"
+
+    - name: Upload SBOMs
+      id: sbom
+      if: >-
+        ${{ !cancelled() && steps.install.outcome == 'success'
+        && inputs.sbom != ''
+        && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')
+        && steps.sbom-oidc.outcome != 'failure' }}
+      shell: bash
+      env:
+        STACKRADAR_CLI_PATH: ${{ steps.install.outputs.cli-path }}
+        STACKRADAR_SBOM_OIDC_TOKEN: ${{ steps.sbom-oidc.outputs.token }}
+        STACKRADAR_ACTION_REF: ${{ github.action_ref }}
+        INPUT_SBOM: ${{ inputs.sbom }}
+        INPUT_SBOM_STREAM: ${{ inputs.sbom-stream }}
+        INPUT_API_URL: ${{ inputs.api-url }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: |
+        action_path="$GITHUB_ACTION_PATH"
+        if command -v cygpath >/dev/null 2>&1; then
+          action_path="$(cygpath -u "$action_path")"
+        fi
+        bash "$action_path/src/upload-sbom.sh"
 
     - name: Clean up analyzed repository
       if: ${{ always() && steps.prepare.outputs.checkout-root != '' }}
