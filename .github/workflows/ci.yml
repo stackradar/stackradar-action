@@ -74,6 +74,39 @@ jobs:
         with:
           persist-credentials: false
 
+      # The bundle fails hard; the SBOM dry run must still run and the action must still fail.
+      # Runs first so cosign and slsa-verifier are not on PATH from an earlier run.
+      # Pull requests from forks skip the bundle without failing, so there is nothing to test there.
+      - name: Run local action with a hard bundle failure
+        id: hard-failed-bundle
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: $/
+        with:
+          cli-version: v0.4.0
+          path: tests/fixtures/does-not-exist
+          mode: bundle-and-upload
+          dry-run: "true"
+          verify: strict
+          fail-on-error: "true"
+          sbom: tests/fixtures/sbom/
+
+      - name: Check SBOM dry run after a hard bundle failure
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.hard-failed-bundle.outcome }}
+          SBOM_STATUS: ${{ steps.hard-failed-bundle.outputs.sbom-status }}
+        run: |
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::Expected the action to fail, got outcome '$OUTCOME'."
+            exit 1
+          fi
+          if [ "$SBOM_STATUS" != "dry-run" ]; then
+            echo "::error::Expected sbom-status dry-run, got '$SBOM_STATUS'."
+            exit 1
+          fi
+
       - name: Run local action
         id: action
         uses: $/
