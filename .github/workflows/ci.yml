@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         uses: $/
         with:
-          cli-version: v0.4.0
+          cli-version: v0.4.1
           path: tests/fixtures/does-not-exist
           mode: bundle-and-upload
           dry-run: "true"
@@ -111,7 +111,7 @@ jobs:
         id: action
         uses: $/
         with:
-          cli-version: v0.4.0
+          cli-version: v0.4.1
           path: tests/fixtures/integration
           mode: bundle-and-upload
           dry-run: "true"
@@ -144,7 +144,7 @@ jobs:
         id: failed-bundle
         uses: $/
         with:
-          cli-version: v0.4.0
+          cli-version: v0.4.1
           path: tests/fixtures/does-not-exist
           mode: bundle-and-upload
           dry-run: "true"
