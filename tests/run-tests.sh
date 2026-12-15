@@ -1391,10 +1391,15 @@ test_validate_rejects_blank_sbom() {
   ok "validate-inputs rejects an sbom input with no paths"
 }
 
-test_validate_notices_sbom_skip_on_pull_requests() {
+test_validate_notices_sbom_skip() {
   reset_tmp
-  local event
-  for event in pull_request pull_request_target; do
+  local event expected
+  for event in pull_request pull_request_target merge_group; do
+    expected="::notice::SBOM upload is skipped on pull request events."
+    if [ "$event" = "merge_group" ]; then
+      expected="::notice::SBOM upload is skipped on merge queue runs."
+    fi
+
     GITHUB_EVENT_NAME="$event" \
       INPUT_MODE="bundle-and-upload" \
       INPUT_VERIFY="strict" \
@@ -1403,8 +1408,32 @@ test_validate_notices_sbom_skip_on_pull_requests() {
       INPUT_API_URL="https://stackradar.com" \
       INPUT_SBOM="dist/sbom.spdx.json" \
       "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-    grep -Fxq "::notice::SBOM upload is skipped on pull request events." "$TMP_ROOT/stdout" ||
+    grep -Fxq "$expected" "$TMP_ROOT/stdout" ||
       fail "validate-inputs did not explain the skipped SBOM upload on $event"
+
+    GITHUB_EVENT_NAME="$event" \
+      INPUT_MODE="bundle-and-upload" \
+      INPUT_VERIFY="strict" \
+      INPUT_DRY_RUN="false" \
+      INPUT_FAIL_ON_ERROR="true" \
+      INPUT_API_URL="https://stackradar.com" \
+      INPUT_SBOM="" \
+      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+    if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+      fail "validate-inputs should not add an SBOM notice without sbom on $event"
+    fi
+
+    GITHUB_EVENT_NAME="$event" \
+      INPUT_MODE="bundle-and-upload" \
+      INPUT_VERIFY="strict" \
+      INPUT_DRY_RUN="true" \
+      INPUT_FAIL_ON_ERROR="true" \
+      INPUT_API_URL="https://stackradar.com" \
+      INPUT_SBOM="dist/sbom.spdx.json" \
+      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+    if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+      fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on $event"
+    fi
   done
 
   GITHUB_EVENT_NAME="push" \
@@ -1418,31 +1447,14 @@ test_validate_notices_sbom_skip_on_pull_requests() {
   if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
     fail "validate-inputs should not add an SBOM notice on push"
   fi
+  ok "validate-inputs notices that SBOM upload is skipped on pull request and merge queue events unless dry-run"
+}
 
-  GITHUB_EVENT_NAME="pull_request" \
-    INPUT_MODE="bundle-and-upload" \
-    INPUT_VERIFY="strict" \
-    INPUT_DRY_RUN="false" \
-    INPUT_FAIL_ON_ERROR="true" \
-    INPUT_API_URL="https://stackradar.com" \
-    INPUT_SBOM="" \
-    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-    fail "validate-inputs should not add an SBOM notice without sbom"
-  fi
-
-  GITHUB_EVENT_NAME="pull_request" \
-    INPUT_MODE="bundle-and-upload" \
-    INPUT_VERIFY="strict" \
-    INPUT_DRY_RUN="true" \
-    INPUT_FAIL_ON_ERROR="true" \
-    INPUT_API_URL="https://stackradar.com" \
-    INPUT_SBOM="dist/sbom.spdx.json" \
-    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-    fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on pull requests"
-  fi
-  ok "validate-inputs notices that SBOM upload is skipped on pull request events unless dry-run"
+test_action_skips_sbom_on_the_same_events_in_every_step() {
+  local events="github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group'"
+  test "$(grep -Fc "github.event_name" "$ROOT/action.yml")" = "5" || fail "action.yml should check the event in five steps"
+  test "$(grep -Fc "$events" "$ROOT/action.yml")" = "5" || fail "a step in action.yml does not skip the SBOM upload on the same events as the others"
+  ok "every SBOM step skips pull request and merge queue events"
 }
 
 test_sbom_upload_passes_one_path() {
@@ -1737,7 +1749,8 @@ test_real_cli_sbom_dry_run() {
 test_validate_rejects_bad_mode
 test_validate_rejects_sbom_with_bundle_mode
 test_validate_rejects_blank_sbom
-test_validate_notices_sbom_skip_on_pull_requests
+test_validate_notices_sbom_skip
+test_action_skips_sbom_on_the_same_events_in_every_step
 test_prepare_pull_request_uses_isolated_exact_head
 test_prepare_push_uses_event_commit_without_workspace_checkout
 test_prepare_repository_skips_fork_pull_requests
