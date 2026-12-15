@@ -115,12 +115,13 @@ read_merge_commit() {
 
 build_upload_context() {
   local context_path collection merge_commit
-  collection="$(read_collection)"
+  # errexit is off here because the caller tests this function, so failures must return explicitly.
+  collection="$(read_collection)" || return 1
   context_path="${bundle_path}.context.json"
 
   if [ "$github_event_name" != "pull_request" ]; then
     jq -n --argjson collection "$collection" \
-      '{purpose: "inventory", collection: $collection}' > "$context_path"
+      '{purpose: "inventory", collection: $collection}' > "$context_path" || return 1
     printf '%s\n' "$context_path"
     return
   fi

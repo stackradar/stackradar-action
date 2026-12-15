@@ -1272,6 +1272,41 @@ JSON
   ok "fail-on-error false suppresses pull request context failure"
 }
 
+test_default_branch_run_stops_when_the_manifest_cannot_be_read() {
+  reset_tmp
+  write_fake_cli
+  printf "bundle-bytes" >"$TMP_ROOT/work/stackradar.zip"
+
+  # Valid output followed by a failure: the exit code must count, not the output.
+  cat >"$TMP_ROOT/bin/unzip" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '{"files":[]}'
+exit 9
+SH
+  chmod +x "$TMP_ROOT/bin/unzip"
+
+  if PATH="$TMP_ROOT/bin:$PATH" \
+    FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    STACKRADAR_REPOSITORY_ROOT="$TMP_ROOT/work" \
+    STACKRADAR_OIDC_TOKEN="oidc-token" \
+    GITHUB_EVENT_NAME="push" \
+    INPUT_MODE="upload" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    run_with_outputs "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "an unreadable bundle manifest should fail the upload"
+  fi
+
+  grep -Fq "::error::StackRadar could not collect upload context." "$TMP_ROOT/stderr" || fail "context failure was not reported"
+  if [ -f "$TMP_ROOT/cli.log" ] && grep -Fq "upload" "$TMP_ROOT/cli.log"; then
+    fail "context failure should not continue to upload"
+  fi
+  ok "default branch run stops when the bundle manifest cannot be read"
+}
+
 test_install_maps_platform_and_outputs_cli_version() {
   reset_tmp
   local archive_name="stackradar_1.2.3_linux_amd64.tar.gz"
@@ -1817,6 +1852,7 @@ test_run_passes_integration_without_action_ref
 test_fail_on_error_false_suppresses_upload_failure
 test_fail_on_error_false_suppresses_bundle_failure
 test_fail_on_error_false_suppresses_pull_request_context_failure
+test_default_branch_run_stops_when_the_manifest_cannot_be_read
 test_install_maps_platform_and_outputs_cli_version
 test_install_rejects_ambient_trust_overrides
 test_sbom_upload_passes_one_path
