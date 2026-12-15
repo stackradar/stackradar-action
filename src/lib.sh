@@ -197,6 +197,42 @@ verify_checksum_line() {
   fi
 }
 
+# Windows ships a tar that reads ZIP archives; Git Bash's own tar does not.
+windows_tar() {
+  local tar_path
+  tar_path="$(to_posix_path "${SYSTEMROOT:-}")/System32/tar.exe"
+
+  if [ "${RUNNER_OS:-}" != "Windows" ] || [ ! -x "$tar_path" ]; then
+    die "unzip is required but was not found on PATH."
+  fi
+
+  "$tar_path" "$@"
+}
+
+extract_zip() {
+  local archive="$1"
+  local destination="$2"
+
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$archive" -d "$destination"
+    return
+  fi
+
+  windows_tar -xf "$archive" -C "$destination"
+}
+
+read_zip_entry() {
+  local archive="$1"
+  local entry="$2"
+
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$archive" "$entry"
+    return
+  fi
+
+  windows_tar -xOf "$archive" "$entry"
+}
+
 download_file() {
   local url="$1"
   local output="$2"

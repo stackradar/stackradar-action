@@ -85,10 +85,9 @@ run_bundle() {
 
 read_collection() {
   require_command jq
-  require_command unzip
   local expected_paths
 
-  if ! expected_paths="$(unzip -p "$bundle_path" stackradar-manifest.json | jq -c '[.files[].path] | sort')"; then
+  if ! expected_paths="$(read_zip_entry "$bundle_path" stackradar-manifest.json | jq -c '[.files[].path] | sort')"; then
     die "Unable to read dependency paths from the StackRadar bundle manifest."
   fi
 

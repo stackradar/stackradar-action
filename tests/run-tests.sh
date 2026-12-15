@@ -809,6 +809,40 @@ test_run_upload_succeeds_when_summary_write_fails() {
   ok "upload succeeds when the job summary cannot be written"
 }
 
+test_zip_helpers_fall_back_to_windows_tar() {
+  reset_tmp
+  mkdir -p "$TMP_ROOT/empty" "$TMP_ROOT/windows/System32"
+  cat >"$TMP_ROOT/windows/System32/tar.exe" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*"
+exit "${FAKE_TAR_STATUS:-0}"
+SH
+  chmod +x "$TMP_ROOT/windows/System32/tar.exe"
+  cat >"$TMP_ROOT/unpack.sh" <<'SH'
+set -euo pipefail
+source "$1"
+extract_zip cli.zip bin
+read_zip_entry bundle.zip manifest.json
+SH
+
+  PATH="$TMP_ROOT/empty" RUNNER_OS="Windows" SYSTEMROOT="$TMP_ROOT/windows" \
+    "$BASH" "$TMP_ROOT/unpack.sh" "$ROOT/src/lib.sh" >"$TMP_ROOT/stdout"
+  printf '%s\n' "-xf cli.zip -C bin" "-xOf bundle.zip manifest.json" | cmp -s - "$TMP_ROOT/stdout" ||
+    fail "ZIP helpers did not use the Windows tar without unzip"
+
+  if PATH="$TMP_ROOT/empty" RUNNER_OS="Windows" SYSTEMROOT="$TMP_ROOT/windows" FAKE_TAR_STATUS="1" \
+    "$BASH" "$TMP_ROOT/unpack.sh" "$ROOT/src/lib.sh" >"$TMP_ROOT/stdout"; then
+    fail "ZIP helpers should fail when the Windows tar fails"
+  fi
+
+  if PATH="$TMP_ROOT/empty" RUNNER_OS="Linux" SYSTEMROOT="$TMP_ROOT/windows" \
+    "$BASH" "$TMP_ROOT/unpack.sh" "$ROOT/src/lib.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "ZIP helpers should not use the Windows tar on Linux"
+  fi
+  grep -Fq "unzip is required but was not found on PATH." "$TMP_ROOT/stderr" || fail "missing unzip error was unclear"
+  ok "ZIP archives are read with the Windows tar when unzip is missing"
+}
+
 test_default_branch_run_attaches_inventory_collection() {
   reset_tmp
   write_fake_cli
@@ -1771,6 +1805,7 @@ test_run_upload_skips_summary_for_unsafe_url
 test_run_upload_ignores_lines_that_only_contain_url
 test_run_upload_ignores_url_line_not_after_status
 test_run_upload_succeeds_when_summary_write_fails
+test_zip_helpers_fall_back_to_windows_tar
 test_default_branch_run_attaches_inventory_collection
 test_pull_request_run_attaches_exact_head_context
 test_real_cli_preserves_scoped_repository_contract
