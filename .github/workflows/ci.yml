@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: stackradar/stackradar-cli
-          ref: c76b4cf561628259d199e155fb7f85348874e759 # v0.4.0
+          ref: 6b6bc4e3eab02823d075e6e89e1af0d13ff72c18 # v0.5.0
           path: contract-cli
           persist-credentials: false
 
@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         uses: $/
         with:
-          cli-version: v0.4.0
+          cli-version: v0.5.0
           path: tests/fixtures/does-not-exist
           mode: bundle-and-upload
           dry-run: "true"
@@ -111,7 +111,7 @@ jobs:
         id: action
         uses: $/
         with:
-          cli-version: v0.4.0
+          cli-version: v0.5.0
           path: tests/fixtures/integration
           mode: bundle-and-upload
           dry-run: "true"
@@ -158,7 +158,7 @@ jobs:
         id: failed-bundle
         uses: $/
         with:
-          cli-version: v0.4.0
+          cli-version: v0.5.0
           path: tests/fixtures/does-not-exist
           mode: bundle-and-upload
           dry-run: "true"
