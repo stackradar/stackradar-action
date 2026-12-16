@@ -12,6 +12,8 @@ fail_on_error="${INPUT_FAIL_ON_ERROR:-true}"
 api_url="${INPUT_API_URL:-https://stackradar.com}"
 sbom="${INPUT_SBOM:-}"
 github_event_name="${GITHUB_EVENT_NAME:-}"
+github_ref="${GITHUB_REF:-}"
+default_branch="${STACKRADAR_DEFAULT_BRANCH:-}"
 
 case "$mode" in
   bundle-and-upload|bundle|upload)
@@ -51,16 +53,30 @@ if [ -n "$sbom" ] && [ "$mode" = "bundle" ]; then
   die "sbom cannot be used with mode: bundle, which uploads nothing. Use mode: bundle-and-upload or mode: upload."
 fi
 
-# A dry run sends nothing, so it still runs on pull request and merge queue events.
+# Only the default branch and tags upload SBOMs. A dry run sends nothing, so it is never skipped.
+# The event comes first: pull_request_target runs carry the base branch as their ref.
 if [ -n "$sbom" ] && [ "$dry_run" != "true" ]; then
+  sbom_skip_notice=""
   case "$github_event_name" in
     pull_request|pull_request_target)
-      echo "::notice::SBOM upload is skipped on pull request events."
+      sbom_skip_notice="SBOM upload is skipped on pull request events."
       ;;
     merge_group)
-      echo "::notice::SBOM upload is skipped on merge queue runs."
+      sbom_skip_notice="SBOM upload is skipped on merge queue runs."
+      ;;
+    *)
+      if [ -n "$default_branch" ] && [[ "$github_ref" == refs/heads/* ]] &&
+        [ "$github_ref" != "refs/heads/$default_branch" ]; then
+        sbom_skip_notice="SBOM upload is skipped on branch ${github_ref#refs/heads/}: only the default branch ($default_branch) and tags upload SBOMs."
+      fi
       ;;
   esac
+
+  if [ -n "$sbom_skip_notice" ]; then
+    # The runner decodes percent sequences in notices, and a branch name may contain them.
+    printf '::notice::%s\n' "${sbom_skip_notice//%/%25}"
+    write_output "sbom-skip" "true"
+  fi
 fi
 
 if [ "$verify" = "false" ]; then
