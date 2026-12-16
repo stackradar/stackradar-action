@@ -809,6 +809,40 @@ test_run_upload_succeeds_when_summary_write_fails() {
   ok "upload succeeds when the job summary cannot be written"
 }
 
+test_zip_helpers_fall_back_to_windows_tar() {
+  reset_tmp
+  mkdir -p "$TMP_ROOT/empty" "$TMP_ROOT/windows/System32"
+  cat >"$TMP_ROOT/windows/System32/tar.exe" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*"
+exit "${FAKE_TAR_STATUS:-0}"
+SH
+  chmod +x "$TMP_ROOT/windows/System32/tar.exe"
+  cat >"$TMP_ROOT/unpack.sh" <<'SH'
+set -euo pipefail
+source "$1"
+extract_zip cli.zip bin
+read_zip_entry bundle.zip manifest.json
+SH
+
+  PATH="$TMP_ROOT/empty" RUNNER_OS="Windows" SYSTEMROOT="$TMP_ROOT/windows" \
+    "$BASH" "$TMP_ROOT/unpack.sh" "$ROOT/src/lib.sh" >"$TMP_ROOT/stdout"
+  printf '%s\n' "-xf cli.zip -C bin" "-xOf bundle.zip manifest.json" | cmp -s - "$TMP_ROOT/stdout" ||
+    fail "ZIP helpers did not use the Windows tar without unzip"
+
+  if PATH="$TMP_ROOT/empty" RUNNER_OS="Windows" SYSTEMROOT="$TMP_ROOT/windows" FAKE_TAR_STATUS="1" \
+    "$BASH" "$TMP_ROOT/unpack.sh" "$ROOT/src/lib.sh" >"$TMP_ROOT/stdout"; then
+    fail "ZIP helpers should fail when the Windows tar fails"
+  fi
+
+  if PATH="$TMP_ROOT/empty" RUNNER_OS="Linux" SYSTEMROOT="$TMP_ROOT/windows" \
+    "$BASH" "$TMP_ROOT/unpack.sh" "$ROOT/src/lib.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "ZIP helpers should not use the Windows tar on Linux"
+  fi
+  grep -Fq "unzip is required but was not found on PATH." "$TMP_ROOT/stderr" || fail "missing unzip error was unclear"
+  ok "ZIP archives are read with the Windows tar when unzip is missing"
+}
+
 test_default_branch_run_attaches_inventory_collection() {
   reset_tmp
   write_fake_cli
@@ -1238,6 +1272,41 @@ JSON
   ok "fail-on-error false suppresses pull request context failure"
 }
 
+test_default_branch_run_stops_when_the_manifest_cannot_be_read() {
+  reset_tmp
+  write_fake_cli
+  printf "bundle-bytes" >"$TMP_ROOT/work/stackradar.zip"
+
+  # Valid output followed by a failure: the exit code must count, not the output.
+  cat >"$TMP_ROOT/bin/unzip" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '{"files":[]}'
+exit 9
+SH
+  chmod +x "$TMP_ROOT/bin/unzip"
+
+  if PATH="$TMP_ROOT/bin:$PATH" \
+    FAKE_CLI_LOG="$TMP_ROOT/cli.log" \
+    STACKRADAR_CLI_PATH="$TMP_ROOT/bin/stackradar" \
+    STACKRADAR_REPOSITORY_ROOT="$TMP_ROOT/work" \
+    STACKRADAR_OIDC_TOKEN="oidc-token" \
+    GITHUB_EVENT_NAME="push" \
+    INPUT_MODE="upload" \
+    INPUT_API_URL="https://stackradar.com" \
+    INPUT_BUNDLE_PATH="$TMP_ROOT/work/stackradar.zip" \
+    INPUT_DRY_RUN="false" \
+    INPUT_FAIL_ON_ERROR="true" \
+    run_with_outputs "$ROOT/src/run-stackradar.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"; then
+    fail "an unreadable bundle manifest should fail the upload"
+  fi
+
+  grep -Fq "::error::StackRadar could not collect upload context." "$TMP_ROOT/stderr" || fail "context failure was not reported"
+  if [ -f "$TMP_ROOT/cli.log" ] && grep -Fq "upload" "$TMP_ROOT/cli.log"; then
+    fail "context failure should not continue to upload"
+  fi
+  ok "default branch run stops when the bundle manifest cannot be read"
+}
+
 test_install_maps_platform_and_outputs_cli_version() {
   reset_tmp
   local archive_name="stackradar_1.2.3_linux_amd64.tar.gz"
@@ -1391,10 +1460,15 @@ test_validate_rejects_blank_sbom() {
   ok "validate-inputs rejects an sbom input with no paths"
 }
 
-test_validate_notices_sbom_skip_on_pull_requests() {
+test_validate_notices_sbom_skip() {
   reset_tmp
-  local event
-  for event in pull_request pull_request_target; do
+  local event expected
+  for event in pull_request pull_request_target merge_group; do
+    expected="::notice::SBOM upload is skipped on pull request events."
+    if [ "$event" = "merge_group" ]; then
+      expected="::notice::SBOM upload is skipped on merge queue runs."
+    fi
+
     GITHUB_EVENT_NAME="$event" \
       INPUT_MODE="bundle-and-upload" \
       INPUT_VERIFY="strict" \
@@ -1403,8 +1477,32 @@ test_validate_notices_sbom_skip_on_pull_requests() {
       INPUT_API_URL="https://stackradar.com" \
       INPUT_SBOM="dist/sbom.spdx.json" \
       "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-    grep -Fxq "::notice::SBOM upload is skipped on pull request events." "$TMP_ROOT/stdout" ||
+    grep -Fxq "$expected" "$TMP_ROOT/stdout" ||
       fail "validate-inputs did not explain the skipped SBOM upload on $event"
+
+    GITHUB_EVENT_NAME="$event" \
+      INPUT_MODE="bundle-and-upload" \
+      INPUT_VERIFY="strict" \
+      INPUT_DRY_RUN="false" \
+      INPUT_FAIL_ON_ERROR="true" \
+      INPUT_API_URL="https://stackradar.com" \
+      INPUT_SBOM="" \
+      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+    if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+      fail "validate-inputs should not add an SBOM notice without sbom on $event"
+    fi
+
+    GITHUB_EVENT_NAME="$event" \
+      INPUT_MODE="bundle-and-upload" \
+      INPUT_VERIFY="strict" \
+      INPUT_DRY_RUN="true" \
+      INPUT_FAIL_ON_ERROR="true" \
+      INPUT_API_URL="https://stackradar.com" \
+      INPUT_SBOM="dist/sbom.spdx.json" \
+      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
+    if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
+      fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on $event"
+    fi
   done
 
   GITHUB_EVENT_NAME="push" \
@@ -1418,31 +1516,14 @@ test_validate_notices_sbom_skip_on_pull_requests() {
   if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
     fail "validate-inputs should not add an SBOM notice on push"
   fi
+  ok "validate-inputs notices that SBOM upload is skipped on pull request and merge queue events unless dry-run"
+}
 
-  GITHUB_EVENT_NAME="pull_request" \
-    INPUT_MODE="bundle-and-upload" \
-    INPUT_VERIFY="strict" \
-    INPUT_DRY_RUN="false" \
-    INPUT_FAIL_ON_ERROR="true" \
-    INPUT_API_URL="https://stackradar.com" \
-    INPUT_SBOM="" \
-    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-    fail "validate-inputs should not add an SBOM notice without sbom"
-  fi
-
-  GITHUB_EVENT_NAME="pull_request" \
-    INPUT_MODE="bundle-and-upload" \
-    INPUT_VERIFY="strict" \
-    INPUT_DRY_RUN="true" \
-    INPUT_FAIL_ON_ERROR="true" \
-    INPUT_API_URL="https://stackradar.com" \
-    INPUT_SBOM="dist/sbom.spdx.json" \
-    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-    fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on pull requests"
-  fi
-  ok "validate-inputs notices that SBOM upload is skipped on pull request events unless dry-run"
+test_action_skips_sbom_on_the_same_events_in_every_step() {
+  local events="github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group'"
+  test "$(grep -Fc "github.event_name" "$ROOT/action.yml")" = "5" || fail "action.yml should check the event in five steps"
+  test "$(grep -Fc "$events" "$ROOT/action.yml")" = "5" || fail "a step in action.yml does not skip the SBOM upload on the same events as the others"
+  ok "every SBOM step skips pull request and merge queue events"
 }
 
 test_sbom_upload_passes_one_path() {
@@ -1737,7 +1818,8 @@ test_real_cli_sbom_dry_run() {
 test_validate_rejects_bad_mode
 test_validate_rejects_sbom_with_bundle_mode
 test_validate_rejects_blank_sbom
-test_validate_notices_sbom_skip_on_pull_requests
+test_validate_notices_sbom_skip
+test_action_skips_sbom_on_the_same_events_in_every_step
 test_prepare_pull_request_uses_isolated_exact_head
 test_prepare_push_uses_event_commit_without_workspace_checkout
 test_prepare_repository_skips_fork_pull_requests
@@ -1758,6 +1840,7 @@ test_run_upload_skips_summary_for_unsafe_url
 test_run_upload_ignores_lines_that_only_contain_url
 test_run_upload_ignores_url_line_not_after_status
 test_run_upload_succeeds_when_summary_write_fails
+test_zip_helpers_fall_back_to_windows_tar
 test_default_branch_run_attaches_inventory_collection
 test_pull_request_run_attaches_exact_head_context
 test_real_cli_preserves_scoped_repository_contract
@@ -1769,6 +1852,7 @@ test_run_passes_integration_without_action_ref
 test_fail_on_error_false_suppresses_upload_failure
 test_fail_on_error_false_suppresses_bundle_failure
 test_fail_on_error_false_suppresses_pull_request_context_failure
+test_default_branch_run_stops_when_the_manifest_cannot_be_read
 test_install_maps_platform_and_outputs_cli_version
 test_install_rejects_ambient_trust_overrides
 test_sbom_upload_passes_one_path

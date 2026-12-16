@@ -49,7 +49,7 @@ inputs:
     description: Newline-separated glob patterns to exclude from CLI discovery.
     required: false
   sbom:
-    description: SBOM files, folders or globs to upload after the dependency bundle, one per line, relative to the workspace. Skipped on pull request events unless dry-run is true.
+    description: SBOM files, folders or globs to upload after the dependency bundle, one per line, relative to the workspace. Only runs on the default branch or a tag can upload. Skipped on pull request and merge queue events unless dry-run is true.
     required: false
   sbom-stream:
     description: Stream the SBOMs are uploaded into. Defaults to the repository name.
@@ -124,13 +124,13 @@ runs:
         bash "$action_path/src/prepare-repository.sh"
 
     # The CLI is installed when the bundle can run, or when the SBOM upload will run even though it cannot.
-    # An SBOM dry run sends nothing, so it is not skipped on pull request events.
+    # An SBOM dry run sends nothing, so it is not skipped on pull request or merge queue events.
     - name: Install cosign
       id: cosign
       if: >-
         ${{ !cancelled() && steps.validate.outcome == 'success'
         && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
-        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')))
+        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')))
         && inputs.verify != 'false' }}
       uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
       with:
@@ -141,7 +141,7 @@ runs:
       if: >-
         ${{ !cancelled() && steps.validate.outcome == 'success'
         && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
-        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')))
+        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')))
         && steps.cosign.outcome != 'failure'
         && inputs.verify == 'strict' }}
       shell: bash
@@ -157,7 +157,7 @@ runs:
       if: >-
         ${{ !cancelled() && steps.validate.outcome == 'success'
         && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
-        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')))
+        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')))
         && steps.cosign.outcome != 'failure'
         && steps.slsa-verifier.outcome != 'failure' }}
       shell: bash
@@ -216,7 +216,7 @@ runs:
       id: sbom-oidc
       if: >-
         ${{ !cancelled() && steps.install.outcome == 'success'
-        && inputs.sbom != '' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+        && inputs.sbom != '' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group'
         && inputs.dry-run != 'true' && inputs.token == '' }}
       shell: bash
       env:
@@ -234,7 +234,7 @@ runs:
       if: >-
         ${{ !cancelled() && steps.install.outcome == 'success'
         && inputs.sbom != ''
-        && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || inputs.dry-run == 'true')
+        && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')
         && steps.sbom-oidc.outcome != 'failure' }}
       shell: bash
       env:

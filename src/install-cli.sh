@@ -133,8 +133,7 @@ if [ "$verify" = "strict" ]; then
 fi
 
 if [ "$goos" = "windows" ]; then
-  require_command unzip
-  unzip -q -o "$work_dir/$archive" -d "$bin_dir"
+  extract_zip "$work_dir/$archive" "$bin_dir"
   cli_path="$bin_dir/stackradar.exe"
 else
   require_command tar

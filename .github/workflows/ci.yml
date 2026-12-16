@@ -139,6 +139,20 @@ jobs:
             exit 1
           fi
 
+      # Real uploads read the manifest back from the bundle, which a dry run does not.
+      - name: Check the bundle manifest can be read
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.action.outputs.bundle-path }}
+        run: |
+          source src/lib.sh
+          read_zip_entry "$BUNDLE_PATH" stackradar-manifest.json | jq -e '.files | length > 0'
+          # Covers the Windows tar even on images that have unzip.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            windows_tar -xOf "$BUNDLE_PATH" stackradar-manifest.json | jq -e '.files | length > 0'
+          fi
+
       # The bundle fails to prepare; the SBOM dry run must still run.
       - name: Run local action with a failed bundle
         id: failed-bundle

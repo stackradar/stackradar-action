@@ -175,7 +175,11 @@ jobs:
           sbom-stream: ${{ matrix.variant }}-${{ matrix.arch }}
 ```
 
-The bundle and the SBOM upload both run even when the other fails, and the step fails afterwards unless `fail-on-error: false`. SBOMs are not uploaded on `pull_request` and `pull_request_target` events; the action adds a notice and uploads the bundle as usual. `sbom` cannot be combined with `mode: bundle`. With `dry-run: true`, the CLI checks the SBOM files and prints what it would upload; this dry run also runs on pull request events. `sbom-status` says whether the SBOM upload ran: `uploaded`, `dry-run` or `failed`.
+The bundle and the SBOM upload both run even when the other fails, and the step fails afterwards unless `fail-on-error: false`. `sbom` cannot be combined with `mode: bundle`. `sbom-status` says whether the SBOM upload ran: `uploaded`, `dry-run` or `failed`.
+
+SBOMs upload only from runs on the default branch or a tag (a tag push or a `release` event), whatever event started the run. StackRadar refuses an SBOM upload from any other branch, and the step then fails unless `fail-on-error: false`. If your workflow runs on pushes to other branches, set `sbom` only on the default branch and tags.
+
+On `pull_request`, `pull_request_target` and `merge_group` events the action skips the SBOM upload, adds a notice and runs the bundle as usual. With `dry-run: true`, the CLI checks the SBOM files and prints what it would upload; this dry run works on any event and any ref.
 
 ## Inputs
 
@@ -192,7 +196,7 @@ The bundle and the SBOM upload both run even when the other fails, and the step 
 | `fail-on-error` | `true` | When `false`, bundle, upload and SBOM upload failures become warnings. Verification failures still fail. |
 | `verify` | `strict` | `strict`, `checksum`, or `false`. |
 | `exclude` | | Newline-separated glob patterns passed to `stackradar bundle --exclude`. |
-| `sbom` | | SBOM files, folders or globs to upload after the bundle, one per line, relative to the workspace. Skipped on pull request events unless `dry-run` is `true`. See [Upload SBOMs](#upload-sboms). |
+| `sbom` | | SBOM files, folders or globs to upload after the bundle, one per line, relative to the workspace. Only runs on the default branch or a tag can upload. Skipped on pull request and merge queue events unless `dry-run` is `true`. See [Upload SBOMs](#upload-sboms). |
 | `sbom-stream` | repository name | Stream the SBOMs are uploaded into. |
 
 ## Verification
