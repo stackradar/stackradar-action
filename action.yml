@@ -49,7 +49,7 @@ inputs:
     description: Newline-separated glob patterns to exclude from CLI discovery.
     required: false
   sbom:
-    description: SBOM files, folders or globs to upload after the dependency bundle, one per line, relative to the workspace. Only runs on the default branch or a tag can upload. Skipped on pull request and merge queue events unless dry-run is true.
+    description: SBOM files, folders or globs to upload after the dependency bundle, one per line, relative to the workspace. Only runs on the default branch or a tag upload. Skipped with a notice on other branches and on pull request and merge queue events, unless dry-run is true.
     required: false
   sbom-stream:
     description: Stream the SBOMs are uploaded into. Defaults to the repository name.
@@ -101,6 +101,7 @@ runs:
         INPUT_API_URL: ${{ inputs.api-url }}
         INPUT_BUNDLE_PATH: ${{ inputs.bundle-path }}
         INPUT_SBOM: ${{ inputs.sbom }}
+        STACKRADAR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         action_path="$GITHUB_ACTION_PATH"
         if command -v cygpath >/dev/null 2>&1; then
@@ -124,13 +125,13 @@ runs:
         bash "$action_path/src/prepare-repository.sh"
 
     # The CLI is installed when the bundle can run, or when the SBOM upload will run even though it cannot.
-    # An SBOM dry run sends nothing, so it is not skipped on pull request or merge queue events.
+    # The validate step decides whether the SBOM upload is skipped, so every step follows the same rule.
     - name: Install cosign
       id: cosign
       if: >-
         ${{ !cancelled() && steps.validate.outcome == 'success'
         && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
-        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')))
+        || (inputs.sbom != '' && steps.validate.outputs.sbom-skip != 'true'))
         && inputs.verify != 'false' }}
       uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
       with:
@@ -141,7 +142,7 @@ runs:
       if: >-
         ${{ !cancelled() && steps.validate.outcome == 'success'
         && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
-        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')))
+        || (inputs.sbom != '' && steps.validate.outputs.sbom-skip != 'true'))
         && steps.cosign.outcome != 'failure'
         && inputs.verify == 'strict' }}
       shell: bash
@@ -157,7 +158,7 @@ runs:
       if: >-
         ${{ !cancelled() && steps.validate.outcome == 'success'
         && ((steps.prepare.outcome != 'failure' && steps.prepare.outputs.skip != 'true')
-        || (inputs.sbom != '' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')))
+        || (inputs.sbom != '' && steps.validate.outputs.sbom-skip != 'true'))
         && steps.cosign.outcome != 'failure'
         && steps.slsa-verifier.outcome != 'failure' }}
       shell: bash
@@ -216,7 +217,7 @@ runs:
       id: sbom-oidc
       if: >-
         ${{ !cancelled() && steps.install.outcome == 'success'
-        && inputs.sbom != '' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group'
+        && inputs.sbom != '' && steps.validate.outputs.sbom-skip != 'true'
         && inputs.dry-run != 'true' && inputs.token == '' }}
       shell: bash
       env:
@@ -234,7 +235,7 @@ runs:
       if: >-
         ${{ !cancelled() && steps.install.outcome == 'success'
         && inputs.sbom != ''
-        && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group') || inputs.dry-run == 'true')
+        && steps.validate.outputs.sbom-skip != 'true'
         && steps.sbom-oidc.outcome != 'failure' }}
       shell: bash
       env:

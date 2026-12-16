@@ -6,10 +6,12 @@ TMP_ROOT="${TMPDIR:-/tmp}/stackradar-action-tests"
 
 unset GITHUB_EVENT_NAME
 unset GITHUB_EVENT_PATH
+unset GITHUB_REF
 unset GITHUB_REPOSITORY
 unset GITHUB_SERVER_URL
 unset GITHUB_SHA
 unset GITHUB_STEP_SUMMARY
+unset STACKRADAR_DEFAULT_BRANCH
 
 pass_count=0
 
@@ -1460,70 +1462,102 @@ test_validate_rejects_blank_sbom() {
   ok "validate-inputs rejects an sbom input with no paths"
 }
 
-test_validate_notices_sbom_skip() {
-  reset_tmp
-  local event expected
-  for event in pull_request pull_request_target merge_group; do
-    expected="::notice::SBOM upload is skipped on pull request events."
-    if [ "$event" = "merge_group" ]; then
-      expected="::notice::SBOM upload is skipped on merge queue runs."
-    fi
-
-    GITHUB_EVENT_NAME="$event" \
-      INPUT_MODE="bundle-and-upload" \
-      INPUT_VERIFY="strict" \
-      INPUT_DRY_RUN="false" \
-      INPUT_FAIL_ON_ERROR="true" \
-      INPUT_API_URL="https://stackradar.com" \
-      INPUT_SBOM="dist/sbom.spdx.json" \
-      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-    grep -Fxq "$expected" "$TMP_ROOT/stdout" ||
-      fail "validate-inputs did not explain the skipped SBOM upload on $event"
-
-    GITHUB_EVENT_NAME="$event" \
-      INPUT_MODE="bundle-and-upload" \
-      INPUT_VERIFY="strict" \
-      INPUT_DRY_RUN="false" \
-      INPUT_FAIL_ON_ERROR="true" \
-      INPUT_API_URL="https://stackradar.com" \
-      INPUT_SBOM="" \
-      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-    if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-      fail "validate-inputs should not add an SBOM notice without sbom on $event"
-    fi
-
-    GITHUB_EVENT_NAME="$event" \
-      INPUT_MODE="bundle-and-upload" \
-      INPUT_VERIFY="strict" \
-      INPUT_DRY_RUN="true" \
-      INPUT_FAIL_ON_ERROR="true" \
-      INPUT_API_URL="https://stackradar.com" \
-      INPUT_SBOM="dist/sbom.spdx.json" \
-      "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-    if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-      fail "validate-inputs should not add an SBOM notice for a dry run, which still runs on $event"
-    fi
-  done
-
-  GITHUB_EVENT_NAME="push" \
+validate_sbom() {
+  local event="$1" ref="$2" default_branch="$3" dry_run="$4" sbom="$5"
+  GITHUB_EVENT_NAME="$event" \
+    GITHUB_REF="$ref" \
+    STACKRADAR_DEFAULT_BRANCH="$default_branch" \
     INPUT_MODE="bundle-and-upload" \
     INPUT_VERIFY="strict" \
-    INPUT_DRY_RUN="false" \
+    INPUT_DRY_RUN="$dry_run" \
     INPUT_FAIL_ON_ERROR="true" \
     INPUT_API_URL="https://stackradar.com" \
-    INPUT_SBOM="dist/sbom.spdx.json" \
-    "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
-  if grep -Fq "::notice::" "$TMP_ROOT/stdout"; then
-    fail "validate-inputs should not add an SBOM notice on push"
-  fi
-  ok "validate-inputs notices that SBOM upload is skipped on pull request and merge queue events unless dry-run"
+    INPUT_SBOM="$sbom" \
+    run_with_outputs "$ROOT/src/validate-inputs.sh" >"$TMP_ROOT/stdout" 2>"$TMP_ROOT/stderr"
 }
 
-test_action_skips_sbom_on_the_same_events_in_every_step() {
-  local events="github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'merge_group'"
-  test "$(grep -Fc "github.event_name" "$ROOT/action.yml")" = "5" || fail "action.yml should check the event in five steps"
-  test "$(grep -Fc "$events" "$ROOT/action.yml")" = "5" || fail "a step in action.yml does not skip the SBOM upload on the same events as the others"
-  ok "every SBOM step skips pull request and merge queue events"
+assert_sbom_skipped() {
+  local event="$1" ref="$2" default_branch="$3" notice="$4"
+  validate_sbom "$event" "$ref" "$default_branch" "false" "dist/sbom.spdx.json"
+  test "$(cat "$TMP_ROOT/stdout")" = "::notice::$notice" ||
+    fail "validate-inputs did not explain the skipped SBOM upload on $event $ref"
+  test "$(cat "$TMP_ROOT/out/github-output")" = "sbom-skip=true" ||
+    fail "validate-inputs did not skip the SBOM upload on $event $ref"
+}
+
+assert_sbom_not_skipped() {
+  validate_sbom "$@"
+  if grep -Fq "::notice::" "$TMP_ROOT/stdout" || [ -s "$TMP_ROOT/out/github-output" ]; then
+    fail "validate-inputs should not skip the SBOM upload with: $*"
+  fi
+}
+
+test_validate_skips_sbom_on_pull_request_and_merge_queue_events() {
+  reset_tmp
+  local event ref notice
+  for event in pull_request pull_request_target merge_group; do
+    notice="SBOM upload is skipped on pull request events."
+    ref="refs/pull/7/merge"
+    case "$event" in
+      pull_request_target)
+        ref="refs/heads/main"
+        ;;
+      merge_group)
+        notice="SBOM upload is skipped on merge queue runs."
+        ref="refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef"
+        ;;
+    esac
+
+    assert_sbom_skipped "$event" "$ref" "main" "$notice"
+    assert_sbom_skipped "$event" "" "" "$notice"
+    assert_sbom_not_skipped "$event" "$ref" "main" "false" ""
+    assert_sbom_not_skipped "$event" "$ref" "main" "true" "dist/sbom.spdx.json"
+  done
+  ok "validate-inputs skips the SBOM upload on pull request and merge queue events unless dry-run"
+}
+
+test_validate_skips_sbom_on_other_branches() {
+  reset_tmp
+  local rule="only the default branch (main) and tags upload SBOMs."
+  assert_sbom_skipped push "refs/heads/feature/try/x" "main" "SBOM upload is skipped on branch feature/try/x: $rule"
+  assert_sbom_skipped workflow_dispatch "refs/heads/feature/x" "main" "SBOM upload is skipped on branch feature/x: $rule"
+  assert_sbom_skipped push "refs/heads/Main" "main" "SBOM upload is skipped on branch Main: $rule"
+  assert_sbom_skipped push "refs/heads/50%0A::error::x" "main" "SBOM upload is skipped on branch 50%250A::error::x: $rule"
+  assert_sbom_skipped push "refs/heads/main" "release/2.x" \
+    "SBOM upload is skipped on branch main: only the default branch (release/2.x) and tags upload SBOMs."
+
+  assert_sbom_not_skipped push "refs/heads/feature/x" "main" "true" "dist/sbom.spdx.json"
+  assert_sbom_not_skipped push "refs/heads/feature/x" "main" "false" ""
+  ok "validate-inputs skips the SBOM upload on branches other than the default branch unless dry-run"
+}
+
+test_validate_uploads_sbom_on_default_branch_tags_and_unknown_refs() {
+  reset_tmp
+  local sbom="dist/sbom.spdx.json"
+  assert_sbom_not_skipped push "refs/heads/main" "main" "false" "$sbom"
+  assert_sbom_not_skipped schedule "refs/heads/release/2.x" "release/2.x" "false" "$sbom"
+  assert_sbom_not_skipped push "refs/tags/v1.2.3" "main" "false" "$sbom"
+  assert_sbom_not_skipped release "refs/tags/v1.2.3" "main" "false" "$sbom"
+  assert_sbom_not_skipped push "refs/heads/feature/x" "" "false" "$sbom"
+  assert_sbom_not_skipped push "" "main" "false" "$sbom"
+  assert_sbom_not_skipped push "refs/notes/x" "main" "false" "$sbom"
+  ok "validate-inputs leaves the SBOM upload on for the default branch, tags and unknown refs"
+}
+
+test_action_reads_the_sbom_skip_in_every_step() {
+  local skip="steps.validate.outputs.sbom-skip != 'true'"
+  local step condition
+  for step in cosign slsa-verifier install sbom-oidc sbom; do
+    condition="$(awk -v id="      id: $step" '$0 == id { found = 1; next } found && /^      shell:|^      uses:/ { exit } found' "$ROOT/action.yml")"
+    [[ "$condition" == *"$skip"* ]] || fail "the $step step does not read the SBOM skip"
+  done
+  if grep -Fq "github.event_name" "$ROOT/action.yml"; then
+    fail "action.yml should leave the event check to validate-inputs"
+  fi
+  # shellcheck disable=SC2016
+  grep -Fq 'STACKRADAR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}' "$ROOT/action.yml" ||
+    fail "action.yml does not pass the default branch to validate-inputs"
+  ok "every SBOM step reads the skip from validate-inputs"
 }
 
 test_sbom_upload_passes_one_path() {
@@ -1818,8 +1852,10 @@ test_real_cli_sbom_dry_run() {
 test_validate_rejects_bad_mode
 test_validate_rejects_sbom_with_bundle_mode
 test_validate_rejects_blank_sbom
-test_validate_notices_sbom_skip
-test_action_skips_sbom_on_the_same_events_in_every_step
+test_validate_skips_sbom_on_pull_request_and_merge_queue_events
+test_validate_skips_sbom_on_other_branches
+test_validate_uploads_sbom_on_default_branch_tags_and_unknown_refs
+test_action_reads_the_sbom_skip_in_every_step
 test_prepare_pull_request_uses_isolated_exact_head
 test_prepare_push_uses_event_commit_without_workspace_checkout
 test_prepare_repository_skips_fork_pull_requests
