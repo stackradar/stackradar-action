@@ -27,7 +27,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Actionlint
@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         uses: $/
         with:
-          cli-version: v0.5.0
+          cli-version: v0.5.1
           path: tests/fixtures/does-not-exist
           mode: bundle-and-upload
           dry-run: "true"
@@ -111,7 +111,7 @@ jobs:
         id: action
         uses: $/
         with:
-          cli-version: v0.5.0
+          cli-version: v0.5.1
           path: tests/fixtures/integration
           mode: bundle-and-upload
           dry-run: "true"
@@ -158,7 +158,7 @@ jobs:
         id: failed-bundle
         uses: $/
         with:
-          cli-version: v0.5.0
+          cli-version: v0.5.1
           path: tests/fixtures/does-not-exist
           mode: bundle-and-upload
           dry-run: "true"
